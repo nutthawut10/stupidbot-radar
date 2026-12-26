@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets & Local Runtime Data
+.env
+*.db
+*.db-shm
+*.db-wal
+data/*.db*
+client_secret.json
+token.json
+
+# PyInstaller / Packaging Artifacts (kept on Drive D outside git)
+build/
+dist/
+*.exe
+*.spec
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+node_modules/

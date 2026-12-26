@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StupidBot Radar v1.0 — เรดาร์สแกนกราฟคริปโต 24 ชม. ฟรี</title>
+  <link rel="icon" type="image/svg+xml" href="/brand/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700;800;900&family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+</head>
+<body>
+  <!-- Sticky Top Header -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-area" id="brandHomeBtn" role="button" tabindex="0" title="กลับหน้าเรดาร์สด">
+        <img src="/brand/logo-horizontal.svg" alt="StupidBot Radar v1" class="brand-lockup" />
+      </div>
+
+      <nav class="main-nav" aria-label="เมนูหลัก">
+        <button class="nav-tab active" data-tab="radar" type="button">
+          <span class="nav-ico">📡</span><span>เรดาร์สด</span>
+        </button>
+        <button class="nav-tab" data-tab="inspector" type="button">
+          <span class="nav-ico">📈</span><span>เจาะกราฟ</span>
+        </button>
+        <button class="nav-tab" data-tab="backtest" type="button">
+          <span class="nav-ico">🧪</span><span>Backtest</span>
+        </button>
+        <button class="nav-tab" data-tab="alerts" type="button">
+          <span class="nav-ico">🔔</span><span>ประวัติแจ้งเตือน</span>
+        </button>
+        <button class="nav-tab" data-tab="settings" type="button">
+          <span class="nav-ico">⚙️</span><span>ตั้งค่า &amp; แจ้งเตือน</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="live-pill" id="liveStatusPill" title="สถานะการเชื่อมต่อ WebSocket & Auto-Scan">
+          <span class="pulse-dot" id="livePulseDot"></span>
+          <span id="liveStatusText">พร้อมสแกน</span>
+        </div>
+        <button class="btn btn-primary btn-sm" id="quickScanBtn" type="button">
+          ⚡ สแกนทันที
+        </button>
+        <button class="btn btn-ghost btn-icon" id="aboutBtn" type="button" title="เกี่ยวกับ StupidBot Radar">
+          ℹ️
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== TAB 1: LIVE RADAR SCANNER ==================== -->
+    <section class="tab-panel active" id="tab-radar">
+      <div class="panel-header-row">
+        <div>
+          <h1 class="page-title">เรดาร์สแกนเหรียญคริปโต 24 ชม. <span class="badge-soft-emerald">CDC V3 + RSI + Vol</span></h1>
+          <p class="page-subtitle">
+            สแกนพร้อมกัน Top 24 คู่เหรียญผ่าน Public API โดย <strong>ไม่ต้องใช้ Trading API Key (ปลอดภัย 100%)</strong>
+            • อัปเดตล่าสุด: <span id="lastScanTime" class="mono-inline">—</span>
+            • แหล่งข้อมูล: <span id="dataSourceBadge" class="source-pill">กำลังโหลด...</span>
+          </p>
+        </div>
+        <div class="header-controls">
+          <div class="segmented-group" id="tfGroup" role="group" aria-label="เลือก Timeframe">
+            <button class="seg-btn" data-tf="15m" type="button">15m</button>
+            <button class="seg-btn active" data-tf="1h" type="button">1h</button>
+            <button class="seg-btn" data-tf="4h" type="button">4h</button>
+            <button class="seg-btn" data-tf="1d" type="button">1d</button>
+          </div>
+          <button class="btn btn-emerald btn-sm" id="toggleAutoScanBtn" type="button">
+            ▶ เปิด Auto-Scan
+          </button>
+        </div>
+      </div>
+
+      <!-- 6 Live KPI Bento Cards -->
+      <div class="kpi-grid-6">
+        <div class="bento-card kpi-card">
+          <div class="kpi-label">เหรียญที่สแกน</div>
+          <div class="kpi-value mono-num" id="kpiTotalCoins">24</div>
+          <div class="kpi-sub">คู่เหรียญใน Watchlist</div>
+        </div>
+        <div class="bento-card kpi-card kpi-emerald">
+          <div class="kpi-label">STRONG BUY</div>
+          <div class="kpi-value mono-num" id="kpiStrongBuy">—</div>
+          <div class="kpi-sub">สัญญาณครบ 3 ชั้น</div>
+        </div>
+        <div class="bento-card kpi-card kpi-blue">
+          <div class="kpi-label">CDC โซนเขียว</div>
+          <div class="kpi-value mono-num" id="kpiGreenZone">—</div>
+          <div class="kpi-sub">ขาขึ้นเต็มตัว (EMA12&gt;26)</div>
+        </div>
+        <div class="bento-card kpi-card kpi-amber">
+          <div class="kpi-label">Volume พุ่ง ≥1.8x</div>
+          <div class="kpi-value mono-num" id="kpiVolSpikes">—</div>
+          <div class="kpi-sub">เทียบค่าเฉลี่ย SMA20</div>
+        </div>
+        <div class="bento-card kpi-card kpi-sky">
+          <div class="kpi-label">RSI สุดโต่ง / Div</div>
+          <div class="kpi-value mono-num" id="kpiRsiAlerts">—</div>
+          <div class="kpi-sub">Oversold / Overbought / Div</div>
+        </div>
+        <div class="bento-card kpi-card kpi-navy">
+          <div class="kpi-label">เหรียญเด่นสุดตอนนี้</div>
+          <div class="kpi-value mono-num" id="kpiTopCoin">—</div>
+          <div class="kpi-sub" id="kpiAvgScore">คะแนนเฉลี่ย —</div>
+        </div>
+      </div>
+
+      <!-- Filter Toolbar -->
+      <div class="bento-card filter-bar">
+        <div class="filter-left">
+          <div class="search-box">
+            <span class="search-ico">🔍</span>
+            <input type="text" id="radarSearchInput" placeholder="ค้นหาเหรียญ เช่น BTC, SOL, LINK..." />
+          </div>
+          <select id="radarVerdictFilter" class="select-input" aria-label="กรองตามสัญญาณ">
+            <option value="ALL">สัญญาณทั้งหมด</option>
+            <option value="STRONG BUY">🟢 STRONG BUY</option>
+            <option value="BUY WATCH">🔵 BUY WATCH</option>
+            <option value="NEUTRAL">⚪ NEUTRAL</option>
+            <option value="SELL WATCH">🟠 SELL WATCH</option>
+            <option value="STRONG SELL">🔴 STRONG SELL</option>
+            <option value="VOL_SPIKE">⚡ เฉพาะ Volume พุ่ง ≥1.8x</option>
+            <option value="FRESH_FLIP">🔥 เฉพาะแท่งเปลี่ยนสีใหม่</option>
+          </select>
+          <select id="radarZoneFilter" class="select-input" aria-label="กรองตาม CDC Zone">
+            <option value="ALL">CDC Zone ทั้งหมด (6 สี)</option>
+            <option value="GREEN">🟢 GREEN (ขาขึ้น)</option>
+            <option value="BLUE">🔵 BLUE (เตรียมกลับตัวขึ้น)</option>
+            <option value="AQUA">🩵 AQUA (ย่อตัวน่าสะสม)</option>
+            <option value="YELLOW">🟡 YELLOW (เตือนพักตัวลง)</option>
+            <option value="ORANGE">🟠 ORANGE (รีบาวด์ขาลง)</option>
+            <option value="RED">🔴 RED (ขาลงชัดเจน)</option>
+          </select>
+        </div>
+        <div class="filter-right">
+          <span class="muted-note" id="radarShowingCount">แสดง 24 / 24 เหรียญ</span>
+        </div>
+      </div>
+
+      <!-- 24-Coin Live Scanner Table -->
+      <div class="bento-card table-card">
+        <div class="table-scroll">
+          <table class="data-table" id="radarTable">
+            <thead>
+              <tr>
+                <th class="sortable" data-sort="symbol">เหรียญ ↕</th>
+                <th class="sortable text-right" data-sort="price">ราคา (USD) ↕</th>
+                <th class="sortable text-right" data-sort="change_24h_pct">24 ชม. ↕</th>
+                <th class="text-center">แนวโน้ม 24 แท่ง</th>
+                <th class="sortable" data-sort="cdc_zone">CDC Action Zone ↕</th>
+                <th class="text-center">EMA 200</th>
+                <th class="sortable" data-sort="rsi">RSI (14) ↕</th>
+                <th class="sortable text-right" data-sort="volume_ratio">Volume Spike ↕</th>
+                <th class="sortable text-right" data-sort="radar_score">Radar Score ↕</th>
+                <th>สัญญาณ (Verdict)</th>
+                <th class="text-center">เจาะกราฟ</th>
+              </tr>
+            </thead>
+            <tbody id="radarTableBody">
+              <tr><td colspan="11" class="empty-cell">กำลังสแกนตลาด 24 คู่เหรียญ...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: COIN SIGNAL INSPECTOR ==================== -->
+    <section class="tab-panel" id="tab-inspector">
+      <div class="panel-header-row">
+        <div>
+          <h1 class="page-title">เจาะกราฟ &amp; ถอดรหัสสัญญาณรายเหรียญ</h1>
+          <p class="page-subtitle">ดูเส้น EMA 12 / 26 / 200 พร้อมแถบสี CDC Action Zone, จุดซื้อขาย (BUY/SELL), RSI(14) และ Volume Breakout ในหน้าเดียว</p>
+        </div>
+        <div class="header-controls">
+          <select id="inspectorSymbolSelect" class="select-input select-strong" aria-label="เลือกเหรียญ"></select>
+          <select id="inspectorTfSelect" class="select-input" aria-label="เลือก Timeframe">
+            <option value="15m">15m</option>
+            <option value="1h" selected>1h</option>
+            <option value="4h">4h</option>
+            <option value="1d">1d</option>
+          </select>
+          <button class="btn btn-outline btn-sm" id="inspectorTestAlertBtn" type="button">
+            🔔 จำลองแจ้งเตือนเหรียญนี้
+          </button>
+        </div>
+      </div>
+
+      <!-- Coin Hero Strip -->
+      <div class="inspector-hero-grid">
+        <div class="bento-card inspector-summary-card">
+          <div class="coin-hero-top">
+            <div>
+              <div class="coin-hero-title">
+                <span id="inspSymbolTitle">BTC/USDT</span>
+                <span id="inspCoinName" class="coin-hero-sub">Bitcoin</span>
+              </div>
+              <div class="coin-hero-price-row">
+                <span class="hero-price mono-num" id="inspPrice">—</span>
+                <span class="pct-pill" id="inspChangePct">—</span>
+                <span class="verdict-pill" id="inspVerdictPill">—</span>
+              </div>
+            </div>
+            <div class="score-badge-box">
+              <div class="score-badge-label">Radar Score</div>
+              <div class="score-badge-val mono-num" id="inspScoreVal">—</div>
+            </div>
+          </div>
+          <div class="insp-metrics-strip">
+            <div class="mini-metric">
+              <span>CDC Zone</span>
+              <strong id="inspCdcZone">—</strong>
+            </div>
+            <div class="mini-metric">
+              <span>Macro EMA 200</span>
+              <strong id="inspEma200">—</strong>
+            </div>
+            <div class="mini-metric">
+              <span>RSI (14)</span>
+              <strong id="inspRsi">—</strong>
+            </div>
+            <div class="mini-metric">
+              <span>RSI Divergence</span>
+              <strong id="inspDiv">—</strong>
+            </div>
+            <div class="mini-metric">
+              <span>Volume Ratio</span>
+              <strong id="inspVolRatio">—</strong>
+            </div>
+          </div>
+          <div class="trigger-tags-row" id="inspTriggerTags"></div>
+        </div>
+      </div>
+
+      <!-- Interactive Multi-Panel ECharts Chart -->
+      <div class="bento-card chart-card-lg">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title" id="inspChartHeading">Price + CDC Action Zone V3 + EMA 12 / 26 / 200 + RSI &amp; Volume</h2>
+            <p class="card-sub">แถบสีเขียว = CDC Bullish Zone | แถบสีแดง = CDC Bearish Zone | แท่ง Volume สีเขียวเข้ม = พุ่ง ≥ 1.8x SMA20</p>
+          </div>
+          <div class="legend-inline">
+            <span class="leg-item"><i style="background:#10B981"></i>EMA 12</span>
+            <span class="leg-item"><i style="background:#EF4444"></i>EMA 26</span>
+            <span class="leg-item"><i style="background:#0B3954"></i>EMA 200</span>
+          </div>
+        </div>
+        <div id="inspectorMainChart" class="echart-box echart-tall"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 180-DAY BACKTEST LAB ==================== -->
+    <section class="tab-panel" id="tab-backtest">
+      <div class="panel-header-row">
+        <div>
+          <h1 class="page-title">ห้องทดลอง Backtest 180 วัน (4,320 แท่ง 1h)</h1>
+          <p class="page-subtitle">พิสูจน์ตัวเลขจริงแบบไม่มโน: เทียบ 4 กลยุทธ์ (หักค่าธรรมเนียม + Slippage 0.10%/ข้าง) วัดผลทั้ง Return, Profit Factor, Sharpe และการกรองสัญญาณหลอก</p>
+        </div>
+        <div class="header-controls">
+          <select id="btSymbolSelect" class="select-input select-strong" aria-label="เลือกเหรียญ Backtest"></select>
+          <button class="btn btn-primary btn-sm" id="runBacktestBtn" type="button">
+            🧪 รัน Backtest ใหม่
+          </button>
+        </div>
+      </div>
+
+      <!-- Interactive Strategy Filter Bar -->
+      <div class="bento-card bt-filter-bar">
+        <div class="bt-toggles">
+          <label class="toggle-chip">
+            <input type="checkbox" id="btEma200Toggle" checked />
+            <span>🛡️ กรองเทรนด์ใหญ่ EMA 200</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="btVolToggle" checked />
+            <span>⚡ กรอง Volume Breakout</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="btRsiToggle" checked />
+            <span>📊 กรองโมเมนตัม RSI</span>
+          </label>
+        </div>
+        <div class="bt-slider-wrap">
+          <label for="btVolThreshold">เกณฑ์ Volume Spike: <strong id="btVolThresholdVal" class="mono-inline">1.8x</strong></label>
+          <input type="range" id="btVolThreshold" min="1.2" max="2.5" step="0.1" value="1.8" />
+        </div>
+      </div>
+
+      <!-- 4 Strategy Comparison Cards -->
+      <div class="strategy-cards-grid" id="btStrategyCards"></div>
+
+      <!-- Row 1: Cumulative Equity Curve + 4-Strategy Bar Benchmark -->
+      <div class="charts-grid-2">
+        <div class="bento-card chart-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">1. กราฟพอร์ตสะสม 180 วัน (ทุนเริ่มต้น $10,000)</h2>
+              <p class="card-sub">เปรียบเทียบเส้นเติบโตของทั้ง 4 กลยุทธ์ (หักค่าธรรมเนียมจริง)</p>
+            </div>
+          </div>
+          <div id="btEquityChart" class="echart-box"></div>
+        </div>
+
+        <div class="bento-card chart-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">2. เทียบหมัดต่อหมัด 4 กลยุทธ์ (Bar Benchmark)</h2>
+              <p class="card-sub">Win Rate %, กรองสัญญาณหลอก %, ผลตอบแทนสุทธิ %</p>
+            </div>
+          </div>
+          <div id="btBarChart" class="echart-box"></div>
+        </div>
+      </div>
+
+      <!-- Row 2: Donut Attribution + Pie Active Triggers -->
+      <div class="charts-grid-2">
+        <div class="bento-card chart-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">3. คุณภาพสัญญาณ Radar Pro (Donut Attribution)</h2>
+              <p class="card-sub">สัดส่วนสัญญาณชนะจริง vs สัญญาณหลอกที่กรองทิ้งได้ vs คัดลอสตามวินัย</p>
+            </div>
+          </div>
+          <div id="btDonutChart" class="echart-box"></div>
+        </div>
+
+        <div class="bento-card chart-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">4. สัดส่วนเงื่อนไขที่ทำให้เกิดสัญญาณ (Trigger Pie)</h2>
+              <p class="card-sub">แยกตามสูตร: CDC เขียวแรก / Volume พุ่ง / RSI เด้ง / ครบสูตร 3 ชั้น</p>
+            </div>
+          </div>
+          <div id="btPieChart" class="echart-box"></div>
+        </div>
+      </div>
+
+      <!-- Row 3: 7x24 Thailand Time Heatmap -->
+      <div class="bento-card chart-card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">5. แผนที่ความร้อน Win-Rate รายวัน × รายชั่วโมง (เวลาไทย UTC+7)</h2>
+            <p class="card-sub">ช่วงเวลาไหนที่สัญญาณ Breakout มีโอกาสพุ่งจริงสูงสุดในรอบ 180 วัน</p>
+          </div>
+          <div class="best-window-pill" id="btBestWindowPill">ช่วงเวลาทองคำ: —</div>
+        </div>
+        <div id="btHeatmapChart" class="echart-box echart-heatmap"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: SQLITE ALERT LOG ==================== -->
+    <section class="tab-panel" id="tab-alerts">
+      <div class="panel-header-row">
+        <div>
+          <h1 class="page-title">ประวัติแจ้งเตือนสัญญาณ (SQLite Persistent Log)</h1>
+          <p class="page-subtitle">บันทึกทุกสัญญาณที่เรดาร์ตรวจพบลงฐานข้อมูล SQLite ภายในเครื่อง ค้นหาย้อนหลังและส่งออกเป็นไฟล์ CSV ได้ทันที</p>
+        </div>
+        <div class="header-controls">
+          <button class="btn btn-outline btn-sm" id="refreshAlertsBtn" type="button">🔄 รีเฟรช</button>
+          <a class="btn btn-emerald btn-sm" href="/api/alerts/export.csv" download="stupidbot_radar_alerts.csv">
+            ⬇️ Export CSV
+          </a>
+        </div>
+      </div>
+
+      <div class="bento-card filter-bar">
+        <div class="filter-left">
+          <div class="search-box">
+            <span class="search-ico">🔍</span>
+            <input type="text" id="alertSearchInput" placeholder="ค้นหาเหรียญ หรือข้อความแจ้งเตือน..." />
+          </div>
+          <select id="alertTypeFilter" class="select-input" aria-label="กรองประเภทสัญญาณ">
+            <option value="ALL">ทุกประเภทสัญญาณ</option>
+            <option value="STRONG BUY">🟢 STRONG BUY</option>
+            <option value="BUY WATCH">🔵 BUY WATCH</option>
+            <option value="SELL WATCH">🟠 SELL WATCH</option>
+            <option value="STRONG SELL">🔴 STRONG SELL</option>
+          </select>
+        </div>
+        <div class="filter-right">
+          <span class="muted-note" id="alertCountLabel">พบ 0 รายการ</span>
+        </div>
+      </div>
+
+      <div class="bento-card table-card">
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>เวลา (ICT)</th>
+                <th>เหรียญ</th>
+                <th>TF</th>
+                <th>สัญญาณ</th>
+                <th>CDC</th>
+                <th class="text-right">ราคา</th>
+                <th class="text-right">RSI</th>
+                <th class="text-right">Vol</th>
+                <th class="text-right">Score</th>
+                <th>ช่องทาง / สถานะ</th>
+                <th>รายละเอียด</th>
+              </tr>
+            </thead>
+            <tbody id="alertsTableBody">
+              <tr><td colspan="11" class="empty-cell">กำลังโหลดประวัติแจ้งเตือน...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: SETTINGS & ALERT CHANNELS ==================== -->
+    <section class="tab-panel" id="tab-settings">
+      <div class="panel-header-row">
+        <div>
+          <h1 class="page-title">ตั้งค่าเรดาร์ &amp; ช่องทางแจ้งเตือน (ไม่ต้องแก้ config.ini!)</h1>
+          <p class="page-subtitle">ทุกค่าที่ตั้งจะบันทึกลง SQLite ทันที รองรับ Telegram Bot, Discord Webhook และ Generic JSON Webhook พร้อมโหมด Dry-Run ทดสอบก่อนใช้งานจริง</p>
+        </div>
+        <div class="header-controls">
+          <button class="btn btn-primary btn-sm" id="saveAllSettingsBtn" type="button">
+            💾 บันทึกการตั้งค่าทั้งหมด
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-grid">
+        <!-- Left: Indicator Thresholds & Scanner Config -->
+        <div class="bento-card settings-card">
+          <h2 class="card-title">🎛️ พารามิเตอร์สแกน &amp; ตัวกรองอินดิเคเตอร์</h2>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="setTimeframe">Timeframe หลัก</label>
+              <select id="setTimeframe" class="select-input full-w">
+                <option value="15m">15m (Scalp / เร็ว)</option>
+                <option value="1h">1h (สมดุล — แนะนำ)</option>
+                <option value="4h">4h (Swing เทรนด์กลาง)</option>
+                <option value="1d">1d (Position เทรนด์ใหญ่)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="setExchange">แหล่งข้อมูลตลาด (Public API)</label>
+              <select id="setExchange" class="select-input full-w">
+                <option value="auto">Auto (Binance → Bitkub → Offline)</option>
+                <option value="binance">Binance Public REST</option>
+                <option value="bitkub">Bitkub Public REST</option>
+                <option value="offline">Offline Multi-Regime Dataset</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="setScanInterval">รอบ Auto-Scan (วินาที)</label>
+              <strong id="setScanIntervalVal" class="mono-inline">60s</strong>
+            </div>
+            <input type="range" id="setScanInterval" min="15" max="300" step="15" value="60" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="setRsiOversold">RSI Oversold (เขตขายมากเกินไป)</label>
+              <strong id="setRsiOversoldVal" class="mono-inline">30</strong>
+            </div>
+            <input type="range" id="setRsiOversold" min="15" max="40" step="1" value="30" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="setRsiOverbought">RSI Overbought (เขตซื้อมากเกินไป)</label>
+              <strong id="setRsiOverboughtVal" class="mono-inline">70</strong>
+            </div>
+            <input type="range" id="setRsiOverbought" min="60" max="85" step="1" value="70" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="setVolSpike">เกณฑ์ Volume Spike (เท่าของ SMA20)</label>
+              <strong id="setVolSpikeVal" class="mono-inline">1.8x</strong>
+            </div>
+            <input type="range" id="setVolSpike" min="1.2" max="3.5" step="0.1" value="1.8" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="setMinScore">คะแนน Radar Score ขั้นต่ำสำหรับแจ้งเตือน</label>
+              <strong id="setMinScoreVal" class="mono-inline">72</strong>
+            </div>
+            <input type="range" id="setMinScore" min="55" max="90" step="1" value="72" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="setCooldown">Cooldown กันสแปมแจ้งเตือนซ้ำ (นาที)</label>
+              <strong id="setCooldownVal" class="mono-inline">30 นาที</strong>
+            </div>
+            <input type="range" id="setCooldown" min="0" max="240" step="5" value="30" />
+          </div>
+
+          <div class="checkbox-stack">
+            <label class="check-item"><input type="checkbox" id="setDryRun" checked /> <span>🧪 เปิดโหมด Dry-Run Preview (ปลอดภัย 100% — บันทึก Log แต่ยังไม่ยิงออกไปข้างนอก)</span></label>
+            <label class="check-item"><input type="checkbox" id="setAlertStrongBuy" checked /> <span>แจ้งเตือนเมื่อพบ STRONG BUY</span></label>
+            <label class="check-item"><input type="checkbox" id="setAlertStrongSell" checked /> <span>แจ้งเตือนเมื่อพบ STRONG SELL</span></label>
+            <label class="check-item"><input type="checkbox" id="setAlertFreshFlip" checked /> <span>แจ้งเตือนเมื่อ CDC Action Zone เปลี่ยนสีแท่งแรก</span></label>
+          </div>
+        </div>
+
+        <!-- Right: Telegram / Discord / Generic Webhook + Test Preview -->
+        <div class="bento-card settings-card">
+          <h2 class="card-title">📣 ช่องทางส่งแจ้งเตือน (Telegram / Discord / Webhook)</h2>
+
+          <div class="channel-box">
+            <label class="channel-head">
+              <input type="checkbox" id="setTgEnabled" />
+              <span>✈️ Telegram Bot API</span>
+            </label>
+            <div class="form-grid-2">
+              <input type="password" id="setTgToken" class="text-input" placeholder="Bot Token (เช่น 123456:ABC...)" autocomplete="off" />
+              <input type="text" id="setTgChatId" class="text-input" placeholder="Chat ID (เช่น -100123456789)" />
+            </div>
+          </div>
+
+          <div class="channel-box">
+            <label class="channel-head">
+              <input type="checkbox" id="setDiscordEnabled" />
+              <span>💬 Discord Webhook (Rich Embed Card)</span>
+            </label>
+            <input type="url" id="setDiscordUrl" class="text-input full-w" placeholder="https://discord.com/api/webhooks/..." />
+          </div>
+
+          <div class="channel-box">
+            <label class="channel-head">
+              <input type="checkbox" id="setWebhookEnabled" />
+              <span>🔗 Generic JSON Webhook (n8n / Make / Custom Bot)</span>
+            </label>
+            <input type="url" id="setWebhookUrl" class="text-input full-w" placeholder="https://your-webhook.example.com/radar" />
+          </div>
+
+          <div class="test-notify-box">
+            <div class="test-notify-row">
+              <select id="testNotifySymbol" class="select-input" aria-label="เหรียญทดสอบ"></select>
+              <button class="btn btn-emerald btn-sm" id="sendTestNotifyBtn" type="button">
+                🚀 ทดสอบส่งแจ้งเตือน (Preview JSON)
+              </button>
+            </div>
+            <pre class="json-preview" id="notifyPreviewBox">// กดปุ่ม "ทดสอบส่งแจ้งเตือน" เพื่อดูตัวอย่าง Rich Alert Payload (Telegram / Discord / JSON Webhook)</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Watchlist Manager -->
+      <div class="bento-card settings-card mt-16">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">🪙 จัดการรายชื่อเหรียญใน Watchlist (<span id="wlCountBadge">24</span> เหรียญ)</h2>
+            <p class="card-sub">เปิด/ปิดเหรียญที่ต้องการให้ StupidBot Radar สแกนพร้อมกัน</p>
+          </div>
+          <div class="header-controls">
+            <button class="btn btn-outline btn-sm" id="wlSelectAllBtn" type="button">เลือกทั้งหมด (24)</button>
+            <button class="btn btn-outline btn-sm" id="wlTop10Btn" type="button">Top 10 เท่านั้น</button>
+            <button class="btn btn-primary btn-sm" id="saveWatchlistBtn" type="button">💾 บันทึก Watchlist</button>
+          </div>
+        </div>
+        <div class="watchlist-grid" id="watchlistGrid"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Toast Notification -->
+  <div class="toast" id="toastBox" role="status" aria-live="polite"></div>
+
+  <!-- About StupidBot Modal -->
+  <div class="modal-backdrop" id="aboutModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-brand">
+          <img src="/brand/stupidbot-logo.svg" alt="StupidBot Mascot" class="modal-mascot" />
+          <div>
+            <h3 class="modal-title">StupidBot Radar v1.0.0</h3>
+            <p class="modal-sub">Open-Source Multi-Coin Crypto Scanner &amp; Alert Studio</p>
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-icon" id="closeAboutBtn" type="button" aria-label="ปิดหน้าต่าง">✕</button>
+      </div>
+      <div class="modal-body">
+        <p>
+          สร้างโดย <strong>ณัฐวุฒิ มีกล้า (Que)</strong> จากช่อง YouTube <strong>Stupid Bot (@nutthawut10)</strong> เพื่อแจกฟรีให้เพื่อนๆ สายเลือด Crypto และชาวกลุ่มหนูทดลองใช้สแกนกราฟ 24 ชม. แบบไม่ต้องจ่ายรายเดือนแพงๆ
+        </p>
+        <div class="about-highlights">
+          <div class="about-pill">🔒 ปลอดภัย 100% — ไม่ต้องใส่ API Key เทรด</div>
+          <div class="about-pill">🆓 แจกฟรี MIT Open-Source + 1-Click .exe</div>
+          <div class="about-pill">📡 CDC V3 + EMA200 + RSI Div + Volume 1.8x</div>
+        </div>
+        <div class="disclaimer-box">
+          <strong>⚠️ คำเตือนความเสี่ยง (Not Financial Advice):</strong>
+          บอทไม่ได้เก่งอะไร แค่เป็น <em>"บอทโง่"</em> ตามชื่อช่องที่มีวินัยและขยันเฝ้ากราฟให้ 24 ชม. ผล Backtest ย้อนหลังไม่ได้การันตีกำไรในอนาคต โปรดศึกษาและบริหารความเสี่ยงด้วยตนเองเสมอ — <strong>To The Moon!</strong>
+        </div>
+        <div class="modal-links">
+          <a class="btn btn-primary btn-sm" href="https://www.youtube.com/@nutthawut10" target="_blank" rel="noopener">▶ YouTube @nutthawut10</a>
+          <a class="btn btn-outline btn-sm" href="https://github.com/nutthawut10/stupidbot-radar" target="_blank" rel="noopener">⭐ GitHub Open-Source</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
