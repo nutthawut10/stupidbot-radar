@@ -16,12 +16,13 @@
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/Apache%20ECharts-5.5-AA344D?style=for-the-badge&logo=apacheecharts&logoColor=white" alt="Apache ECharts 5" />
-  <a href="https://www.youtube.com/@nutthawut10"><img src="https://img.shields.io/badge/YouTube-%40nutthawut10-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="YouTube @nutthawut10" /></a>
+  <a href="https://youtu.be/1LaJXo6C8s8"><img src="https://img.shields.io/badge/YouTube-Watch%20Full%20Tutorial-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch Full YouTube Tutorial" /></a>
 </p>
 
 <p align="center">
   <a href="#-ภาษาไทย-thai-guide"><strong>🇹🇭 ภาษาไทย</strong></a> &nbsp;|&nbsp;
   <a href="#-english-guide"><strong>🇬🇧 English</strong></a> &nbsp;|&nbsp;
+  <a href="https://youtu.be/1LaJXo6C8s8"><strong>▶️ YouTube Tutorial (EP.2)</strong></a> &nbsp;|&nbsp;
   <a href="https://github.com/nutthawut10/stupidbot-radar/releases/download/v1.0.0/StupidBotRadar.exe"><strong>⬇️ Download .exe</strong></a> &nbsp;|&nbsp;
   <a href="#-6-screen-visual-tour-ทัวร์หน้าจอจริงครบทั้ง-6-หน้า"><strong>📸 6-Screen Tour</strong></a>
 </p>
