@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700;800;900&family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=1.0.1" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
 </head>
 <body>
@@ -21,19 +21,19 @@
 
       <nav class="main-nav" aria-label="เมนูหลัก">
         <button class="nav-tab active" data-tab="radar" type="button">
-          <span class="nav-ico">📡</span><span>เรดาร์สด</span>
+          <span class="nav-ico">📡</span><span class="nav-label-full">เรดาร์สด</span><span class="nav-label-short">เรดาร์</span>
         </button>
         <button class="nav-tab" data-tab="inspector" type="button">
-          <span class="nav-ico">📈</span><span>เจาะกราฟ</span>
+          <span class="nav-ico">📈</span><span class="nav-label-full">เจาะกราฟ</span><span class="nav-label-short">กราฟ</span>
         </button>
         <button class="nav-tab" data-tab="backtest" type="button">
-          <span class="nav-ico">🧪</span><span>Backtest</span>
+          <span class="nav-ico">🧪</span><span class="nav-label-full">Backtest</span><span class="nav-label-short">Backtest</span>
         </button>
         <button class="nav-tab" data-tab="alerts" type="button">
-          <span class="nav-ico">🔔</span><span>ประวัติแจ้งเตือน</span>
+          <span class="nav-ico">🔔</span><span class="nav-label-full">ประวัติแจ้งเตือน</span><span class="nav-label-short">แจ้งเตือน</span>
         </button>
         <button class="nav-tab" data-tab="settings" type="button">
-          <span class="nav-ico">⚙️</span><span>ตั้งค่า &amp; แจ้งเตือน</span>
+          <span class="nav-ico">⚙️</span><span class="nav-label-full">ตั้งค่า &amp; แจ้งเตือน</span><span class="nav-label-short">ตั้งค่า</span>
         </button>
       </nav>
 
@@ -43,9 +43,9 @@
           <span id="liveStatusText">พร้อมสแกน</span>
         </div>
         <button class="btn btn-primary btn-sm" id="quickScanBtn" type="button">
-          ⚡ สแกนทันที
+          <span class="btn-label-full">⚡ สแกนทันที</span><span class="btn-label-short">⚡ สแกน</span>
         </button>
-        <button class="btn btn-ghost btn-icon" id="aboutBtn" type="button" title="เกี่ยวกับ StupidBot Radar">
+        <button class="btn btn-ghost btn-icon" id="aboutBtn" type="button" title="เกี่ยวกับ StupidBot Radar" aria-label="เกี่ยวกับ StupidBot Radar">
           ℹ️
         </button>
       </div>
@@ -95,7 +95,7 @@
           <div class="kpi-sub">ขาขึ้นเต็มตัว (EMA12&gt;26)</div>
         </div>
         <div class="bento-card kpi-card kpi-amber">
-          <div class="kpi-label">Volume พุ่ง ≥1.8x</div>
+          <div class="kpi-label" id="kpiVolLabel">Volume พุ่ง ≥1.8x</div>
           <div class="kpi-value mono-num" id="kpiVolSpikes">—</div>
           <div class="kpi-sub">เทียบค่าเฉลี่ย SMA20</div>
         </div>
@@ -116,7 +116,7 @@
         <div class="filter-left">
           <div class="search-box">
             <span class="search-ico">🔍</span>
-            <input type="text" id="radarSearchInput" placeholder="ค้นหาเหรียญ เช่น BTC, SOL, LINK..." />
+            <input type="text" id="radarSearchInput" aria-label="ค้นหาเหรียญ" placeholder="ค้นหาเหรียญ เช่น BTC, SOL, LINK..." />
           </div>
           <select id="radarVerdictFilter" class="select-input" aria-label="กรองตามสัญญาณ">
             <option value="ALL">สัญญาณทั้งหมด</option>
@@ -125,7 +125,7 @@
             <option value="NEUTRAL">⚪ NEUTRAL</option>
             <option value="SELL WATCH">🟠 SELL WATCH</option>
             <option value="STRONG SELL">🔴 STRONG SELL</option>
-            <option value="VOL_SPIKE">⚡ เฉพาะ Volume พุ่ง ≥1.8x</option>
+            <option value="VOL_SPIKE" id="optVolSpikeFilter">⚡ เฉพาะ Volume พุ่ง ≥1.8x</option>
             <option value="FRESH_FLIP">🔥 เฉพาะแท่งเปลี่ยนสีใหม่</option>
           </select>
           <select id="radarZoneFilter" class="select-input" aria-label="กรองตาม CDC Zone">
@@ -242,7 +242,7 @@
         <div class="card-head">
           <div>
             <h2 class="card-title" id="inspChartHeading">Price + CDC Action Zone V3 + EMA 12 / 26 / 200 + RSI &amp; Volume</h2>
-            <p class="card-sub">แถบสีเขียว = CDC Bullish Zone | แถบสีแดง = CDC Bearish Zone | แท่ง Volume สีเขียวเข้ม = พุ่ง ≥ 1.8x SMA20</p>
+            <p class="card-sub" id="inspChartSub">แถบสีเขียว = CDC Bullish Zone | แถบสีแดง = CDC Bearish Zone | แท่ง Volume สีเขียวเข้ม = พุ่ง ≥ 1.8x SMA20</p>
           </div>
           <div class="legend-inline">
             <span class="leg-item"><i style="background:#10B981"></i>EMA 12</span>
@@ -372,7 +372,7 @@
         <div class="filter-left">
           <div class="search-box">
             <span class="search-ico">🔍</span>
-            <input type="text" id="alertSearchInput" placeholder="ค้นหาเหรียญ หรือข้อความแจ้งเตือน..." />
+            <input type="text" id="alertSearchInput" aria-label="ค้นหาประวัติแจ้งเตือน" placeholder="ค้นหาเหรียญ หรือข้อความแจ้งเตือน..." />
           </div>
           <select id="alertTypeFilter" class="select-input" aria-label="กรองประเภทสัญญาณ">
             <option value="ALL">ทุกประเภทสัญญาณ</option>
@@ -502,9 +502,11 @@
 
           <div class="checkbox-stack">
             <label class="check-item"><input type="checkbox" id="setDryRun" checked /> <span>🧪 เปิดโหมด Dry-Run Preview (ปลอดภัย 100% — บันทึก Log แต่ยังไม่ยิงออกไปข้างนอก)</span></label>
+            <label class="check-item"><input type="checkbox" id="setRequireEma200" checked /> <span>🛡️ กรองแจ้งเตือนฝั่งซื้อเฉพาะเหรียญที่ยืนเหนือ EMA 200</span></label>
             <label class="check-item"><input type="checkbox" id="setAlertStrongBuy" checked /> <span>แจ้งเตือนเมื่อพบ STRONG BUY</span></label>
             <label class="check-item"><input type="checkbox" id="setAlertStrongSell" checked /> <span>แจ้งเตือนเมื่อพบ STRONG SELL</span></label>
             <label class="check-item"><input type="checkbox" id="setAlertFreshFlip" checked /> <span>แจ้งเตือนเมื่อ CDC Action Zone เปลี่ยนสีแท่งแรก</span></label>
+            <label class="check-item"><input type="checkbox" id="setAlertVolSpike" checked /> <span>แจ้งเตือนเมื่อพบ Volume พุ่งทะลุเกณฑ์พร้อมสัญญาณแกร่ง</span></label>
           </div>
         </div>
 
@@ -606,6 +608,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=1.0.1"></script>
 </body>
 </html>

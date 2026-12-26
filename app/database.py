@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from data.market_data import ALL_SYMBOLS, THAILAND_TZ
+from data.market_data import ALL_SYMBOLS, COIN_MAP, THAILAND_TZ, normalize_symbol
 
 
 def resolve_app_paths(
@@ -250,23 +250,30 @@ class RadarDatabase:
         return enabled if enabled else list(ALL_SYMBOLS)
 
     def update_watchlist(self, enabled_symbols: List[str]) -> List[Dict[str, Any]]:
-        enabled_set = {s.upper().strip() for s in enabled_symbols if s.strip()}
+        enabled_set: set[str] = set()
+        for raw in enabled_symbols:
+            norm = normalize_symbol(raw)
+            if norm and norm in COIN_MAP:
+                enabled_set.add(norm)
+        if not enabled_set:
+            raise ValueError("At least one valid supported symbol must be enabled in the watchlist")
         now_iso = datetime.now(THAILAND_TZ).isoformat(timespec="seconds")
         with self._lock, self._connect() as conn:
+            # Prune any legacy unsupported/corrupt rows and ensure all canonical symbols exist
+            placeholders = ",".join("?" for _ in ALL_SYMBOLS)
+            conn.execute(f"DELETE FROM watchlist WHERE symbol NOT IN ({placeholders})", tuple(ALL_SYMBOLS))
             existing = {r["symbol"] for r in conn.execute("SELECT symbol FROM watchlist").fetchall()}
-            for sym in existing:
-                conn.execute(
-                    "UPDATE watchlist SET enabled = ?, updated_at = ? WHERE symbol = ?",
-                    (1 if sym in enabled_set else 0, now_iso, sym),
-                )
-            # Allow adding custom symbols beyond default 24 if user specifies
-            next_order = len(existing)
-            for sym in sorted(enabled_set - existing):
-                conn.execute(
-                    "INSERT INTO watchlist(symbol, enabled, sort_order, updated_at) VALUES (?, 1, ?, ?)",
-                    (sym, next_order, now_iso),
-                )
-                next_order += 1
+            for idx, sym in enumerate(ALL_SYMBOLS):
+                if sym not in existing:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO watchlist(symbol, enabled, sort_order, updated_at) VALUES (?, ?, ?, ?)",
+                        (sym, 1 if sym in enabled_set else 0, idx, now_iso),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE watchlist SET enabled = ?, updated_at = ? WHERE symbol = ?",
+                        (1 if sym in enabled_set else 0, now_iso, sym),
+                    )
             conn.commit()
         return self.get_watchlist()
 
@@ -346,8 +353,10 @@ class RadarDatabase:
         clauses: List[str] = []
         params: List[Any] = []
         if symbol:
-            clauses.append("symbol = ?")
-            params.append(symbol.upper())
+            norm_sym = normalize_symbol(symbol)
+            if norm_sym:
+                clauses.append("symbol = ?")
+                params.append(norm_sym)
         if signal_type and signal_type.upper() != "ALL":
             clauses.append("signal_type = ?")
             params.append(signal_type.upper())
@@ -404,5 +413,11 @@ class RadarDatabase:
         writer = csv.DictWriter(buf, fieldnames=fieldnames)
         writer.writeheader()
         for row in alerts:
-            writer.writerow({k: row.get(k, "") for k in fieldnames})
+            safe_row: Dict[str, Any] = {}
+            for k in fieldnames:
+                val = row.get(k, "")
+                if isinstance(val, str) and val[:1] in ("=", "+", "-", "@"):
+                    val = "'" + val
+                safe_row[k] = val
+            writer.writerow(safe_row)
         return buf.getvalue()

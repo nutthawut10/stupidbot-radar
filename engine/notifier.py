@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -233,19 +234,24 @@ class AlertNotifier:
         """Evaluate scanned coins against user thresholds and trigger qualifying alerts."""
         cfg = settings or self.db.get_settings()
         min_score = float(cfg.get("min_alert_score", 72.0))
+        require_ema200 = bool(cfg.get("require_ema200_filter", True))
         dispatched: List[Dict[str, Any]] = []
 
         for coin in scan_result.get("coins", []):
             verdict = coin["verdict"]
+            above_ema200 = bool(coin.get("above_ema200", False))
+            bull_ema_ok = (not require_ema200) or above_ema200
             should_alert = False
 
-            if cfg.get("alert_on_strong_buy", True) and verdict == "STRONG BUY" and coin["radar_score"] >= min_score:
+            if cfg.get("alert_on_strong_buy", True) and verdict == "STRONG BUY" and coin["radar_score"] >= min_score and bull_ema_ok:
                 should_alert = True
             elif cfg.get("alert_on_strong_sell", True) and verdict == "STRONG SELL" and coin["radar_score"] <= (100.0 - min_score):
                 should_alert = True
-            elif cfg.get("alert_on_fresh_cdc_flip", True) and (coin["fresh_buy"] or coin["fresh_sell"]):
+            elif cfg.get("alert_on_fresh_cdc_flip", True) and (
+                (coin["fresh_buy"] and bull_ema_ok) or coin["fresh_sell"]
+            ):
                 should_alert = True
-            elif cfg.get("alert_on_volume_spike", True) and coin["volume_spike"] and coin["radar_score"] >= 68.0:
+            elif cfg.get("alert_on_volume_spike", True) and coin["volume_spike"] and coin["radar_score"] >= 68.0 and bull_ema_ok:
                 should_alert = True
 
             if should_alert:
@@ -254,6 +260,26 @@ class AlertNotifier:
                     dispatched.append({"symbol": coin["symbol"], **res})
 
         return dispatched
+
+    @staticmethod
+    def _scrub_url_secrets(text: str, url: str) -> str:
+        """Ensure webhook URLs, Discord webhook tokens, and query secrets never leak in error strings."""
+        safe = str(text)
+        raw_url = str(url or "").strip()
+        if not raw_url:
+            return safe
+        parsed = urlsplit(raw_url)
+        masked_host = f"{parsed.scheme}://{parsed.netloc}/***" if parsed.scheme and parsed.netloc else "***"
+        safe = safe.replace(raw_url, masked_host)
+        if parsed.query:
+            safe = safe.replace(parsed.query, "***")
+        if parsed.path and parsed.path not in ("/", ""):
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) >= 2:
+                # Scrub trailing path token (e.g., Discord /api/webhooks/<id>/<token>)
+                safe = safe.replace(parts[-1], "***")
+            safe = safe.replace(parsed.path, "/***")
+        return safe
 
     async def _send_telegram(
         self,
@@ -270,7 +296,7 @@ class AlertNotifier:
                 return True, f"Telegram HTTP {resp.status_code}"
             safe_text = resp.text[:160].replace(bot_token, "***")
             return False, f"Telegram HTTP {resp.status_code}: {safe_text}"
-        except httpx.HTTPError as exc:
+        except Exception as exc:
             safe_err = str(exc).replace(bot_token, "***")
             return False, f"Telegram error: {safe_err}"
 
@@ -280,10 +306,15 @@ class AlertNotifier:
         url: str,
         payload: Dict[str, Any],
     ) -> tuple[bool, str]:
+        parsed = urlsplit(str(url or "").strip())
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False, "Webhook error: Invalid webhook URL scheme (must start with http:// or https://)"
         try:
             resp = await client.post(url, json=payload)
             if 200 <= resp.status_code < 300:
                 return True, f"Webhook HTTP {resp.status_code}"
-            return False, f"Webhook HTTP {resp.status_code}: {resp.text[:160]}"
-        except httpx.HTTPError as exc:
-            return False, f"Webhook error: {exc}"
+            safe_text = self._scrub_url_secrets(resp.text[:160], url)
+            return False, f"Webhook HTTP {resp.status_code}: {safe_text}"
+        except Exception as exc:
+            safe_err = self._scrub_url_secrets(str(exc), url)
+            return False, f"Webhook error: {safe_err}"

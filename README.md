@@ -242,7 +242,7 @@ docker run -d --name stupidbot-radar -p 8000:8000 -v $(pwd)/data:/app/data stupi
 ```bash
 python -m pytest -v
 ```
-*(ผลลัพธ์มาตรฐาน: **16 passed**)*
+*(ผลลัพธ์มาตรฐาน: **21 passed**)*
 
 ---
 
@@ -368,7 +368,7 @@ docker run -d --name stupidbot-radar -p 8000:8000 -v $(pwd)/data:/app/data stupi
 ```bash
 python -m pytest -v
 ```
-All **16 automated tests** verify CDC 6-zone math, Wilder's RSI & divergence detection, volume ratio edge cases, 24-coin scanning, 180-day backtest integrity & 7×24 heatmap shape, SQLite persistence across restarts, anti-spam cooldowns, PyInstaller frozen paths, full FastAPI REST/WebSocket coverage, and Telegram token scrubbing.
+All **21 automated tests** verify CDC 6-zone math, Wilder's RSI & divergence detection, volume ratio edge cases, 24-coin scanning, 180-day backtest integrity & 7×24 heatmap shape, SQLite persistence across restarts, anti-spam cooldowns, PyInstaller frozen paths, full FastAPI REST/WebSocket coverage, watchlist/XSS validation, EMA200 alert filtering, CSV formula safety, and Telegram/Discord/Webhook secret masking & scrubbing.
 
 ---
 

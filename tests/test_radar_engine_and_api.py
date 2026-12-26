@@ -500,3 +500,182 @@ def test_telegram_token_scrubbed_on_http_error(tmp_path: Path):
     assert secret_token not in detail
     assert "***" in detail
 
+
+def test_webhook_url_secrets_scrubbed_and_scheme_validated(tmp_path: Path):
+    import httpx
+
+    db = RadarDatabase(db_path=tmp_path / "wh_scrub.db")
+    notifier = AlertNotifier(db=db)
+    discord_url = "https://discord.com/api/webhooks/111222333/SUPER_SECRET_DISCORD_TOKEN_999"
+    generic_url = "https://hooks.example.com/radar?api_key=MY_PRIVATE_KEY_888"
+
+    class _BoomClient:
+        async def post(self, url, json=None):
+            raise httpx.ConnectError(f"Failed connecting to {url}")
+
+    ok_dc, detail_dc = asyncio.run(notifier._send_json_post(_BoomClient(), discord_url, {"a": 1}))
+    assert ok_dc is False
+    assert "SUPER_SECRET_DISCORD_TOKEN_999" not in detail_dc
+    assert "***" in detail_dc
+
+    ok_wh, detail_wh = asyncio.run(notifier._send_json_post(_BoomClient(), generic_url, {"a": 1}))
+    assert ok_wh is False
+    assert "MY_PRIVATE_KEY_888" not in detail_wh
+    assert "***" in detail_wh
+
+    # Invalid URL scheme rejected cleanly without unhandled exception
+    ok_bad, detail_bad = asyncio.run(notifier._send_json_post(_BoomClient(), "ftp://evil.example/hook", {}))
+    assert ok_bad is False
+    assert "Invalid webhook URL scheme" in detail_bad
+
+
+def test_settings_secret_masking_and_preservation(tmp_path: Path):
+    app = create_app(db_path=tmp_path / "mask_test.db", prefer_offline=True)
+    tg_secret = "123456789:MY_TOP_SECRET_TG_TOKEN"
+    dc_secret = "https://discord.com/api/webhooks/987654321/DISCORD_SECRET_XYZ123"
+    wh_secret = "https://n8n.example.com/webhook/SECRET_PATH_TOKEN?key=QUERY_SECRET"
+
+    with TestClient(app) as client:
+        put_res = client.put(
+            "/api/settings",
+            json={
+                "telegram_enabled": True,
+                "telegram_bot_token": tg_secret,
+                "discord_enabled": True,
+                "discord_webhook_url": dc_secret,
+                "webhook_enabled": True,
+                "generic_webhook_url": wh_secret,
+            },
+        )
+        assert put_res.status_code == 200
+        assert tg_secret not in put_res.text
+        assert "DISCORD_SECRET_XYZ123" not in put_res.text
+        assert "QUERY_SECRET" not in put_res.text
+        pj = put_res.json()
+        assert pj["has_telegram_bot_token"] is True
+        assert pj["has_discord_webhook_url"] is True
+        assert pj["has_generic_webhook_url"] is True
+
+        # GET /api/settings also masks secrets
+        get_res = client.get("/api/settings")
+        assert get_res.status_code == 200
+        assert tg_secret not in get_res.text
+        assert "DISCORD_SECRET_XYZ123" not in get_res.text
+        assert "QUERY_SECRET" not in get_res.text
+
+        # Sending masked values back while updating timeframe preserves stored raw secrets in SQLite
+        gj = get_res.json()
+        upd2 = client.put(
+            "/api/settings",
+            json={
+                "timeframe": "4h",
+                "telegram_bot_token": gj["telegram_bot_token"],
+                "discord_webhook_url": gj["discord_webhook_url"],
+                "generic_webhook_url": gj["generic_webhook_url"],
+            },
+        )
+        assert upd2.status_code == 200
+        raw_cfg = app.state.radar.db.get_settings()
+        assert raw_cfg["timeframe"] == "4h"
+        assert raw_cfg["telegram_bot_token"] == tg_secret
+        assert raw_cfg["discord_webhook_url"] == dc_secret
+        assert raw_cfg["generic_webhook_url"] == wh_secret
+
+        # Explicitly sending empty string clears the secret
+        clr = client.put("/api/settings", json={"telegram_bot_token": ""})
+        assert clr.status_code == 200
+        assert clr.json()["has_telegram_bot_token"] is False
+        assert app.state.radar.db.get_settings()["telegram_bot_token"] == ""
+
+
+def test_watchlist_validation_xss_rejection_and_normalization(tmp_path: Path):
+    app = create_app(db_path=tmp_path / "wl_val.db", prefer_offline=True)
+    with TestClient(app) as client:
+        # Empty / whitespace-only / unknown / XSS symbols must be rejected
+        assert client.put("/api/watchlist", json={"enabled_symbols": []}).status_code == 422
+        assert client.put("/api/watchlist", json={"enabled_symbols": ["   ", ""]}).status_code == 400
+        assert client.put("/api/watchlist", json={"enabled_symbols": ["FAKECOIN", "<img src=x>"]}).status_code == 400
+
+        # Ensure DB was NOT polluted by rejected symbols
+        wl_after_bad = client.get("/api/watchlist").json()
+        assert wl_after_bad["total"] == 24
+        assert all("<" not in c["symbol"] for c in wl_after_bad["coins"])
+
+        # Pair formats & duplicates normalize cleanly
+        ok_wl = client.put("/api/watchlist", json={"enabled_symbols": ["btc", "BTC/USDT", "eth-usdt", "ETH"]})
+        assert ok_wl.status_code == 200
+        enabled_syms = [c["symbol"] for c in ok_wl.json()["coins"] if c["enabled"]]
+        assert sorted(enabled_syms) == ["BTC", "ETH"]
+        assert ok_wl.json()["enabled_count"] == 2
+
+
+def test_slash_pair_coin_route_exchange_validation_and_alerts_csv_safety(tmp_path: Path):
+    app = create_app(db_path=tmp_path / "edge_api.db", prefer_offline=True)
+    with TestClient(app) as client:
+        # Slash-pair route works for valid coins & rejects invalid exchange with 400
+        r_slash = client.get("/api/coin/eth/usdt?timeframe=1h&offline=true")
+        assert r_slash.status_code == 200
+        assert r_slash.json()["symbol"] == "ETH"
+
+        r_bad_ex = client.get("/api/coin/BTC?timeframe=1h&exchange=invalid_ex")
+        assert r_bad_ex.status_code == 400
+
+        # Alerts symbol filter normalizes pair formats
+        r_al = client.get("/api/alerts?symbol=btc/usdt")
+        assert r_al.status_code == 200
+        assert r_al.json()["count"] >= 1
+        assert all(a["symbol"] == "BTC" for a in r_al.json()["alerts"])
+
+        # CSV formula injection neutralization
+        app.state.radar.db.log_alert(
+            symbol="BTC",
+            timeframe="1h",
+            signal_type="STRONG BUY",
+            cdc_zone="GREEN",
+            price=90000.0,
+            rsi=60.0,
+            volume_ratio=2.2,
+            radar_score=85.0,
+            message="=HYPERLINK(\"http://evil\",\"click\")",
+            channels="dry_run",
+            delivery_status="SIMULATED",
+        )
+        csv_text = client.get("/api/alerts/export.csv").text
+        assert "'=HYPERLINK" in csv_text
+
+
+def test_require_ema200_filter_blocks_countertrend_buy_alerts(tmp_path: Path):
+    db = RadarDatabase(db_path=tmp_path / "ema200_alert.db")
+    db.update_settings({"require_ema200_filter": True, "dry_run_alerts": True, "cooldown_minutes": 0})
+    notifier = AlertNotifier(db=db)
+
+    fake_scan = {
+        "coins": [
+            {
+                "symbol": "XRP",
+                "timeframe": "1h",
+                "verdict": "STRONG BUY",
+                "verdict_th": "ซื้อแรง",
+                "cdc_zone": "GREEN",
+                "price": 2.4,
+                "rsi": 55.0,
+                "volume_ratio": 2.3,
+                "volume_spike": True,
+                "radar_score": 82.0,
+                "fresh_buy": True,
+                "fresh_sell": False,
+                "above_ema200": False,
+                "triggers": ["CDC Green Flip"],
+            }
+        ]
+    }
+    dispatched_blocked = asyncio.run(notifier.evaluate_scan_alerts(fake_scan))
+    assert dispatched_blocked == []
+
+    # When require_ema200_filter is disabled, the alert fires cleanly
+    db.update_settings({"require_ema200_filter": False})
+    dispatched_allowed = asyncio.run(notifier.evaluate_scan_alerts(fake_scan))
+    assert len(dispatched_allowed) == 1
+    assert dispatched_allowed[0]["symbol"] == "XRP"
+
+

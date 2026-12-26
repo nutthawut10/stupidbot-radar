@@ -18,6 +18,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -177,6 +178,10 @@ class RadarServiceState:
         }
 
 
+SUPPORTED_EXCHANGES = ("auto", "binance", "bitkub", "offline")
+SECRET_MASK_MARKER = "••••"
+
+
 def _validate_timeframe(timeframe: Optional[str], default_tf: str) -> str:
     if timeframe is None:
         return default_tf
@@ -188,11 +193,61 @@ def _validate_timeframe(timeframe: Optional[str], default_tf: str) -> str:
     return timeframe
 
 
+def _validate_exchange(exchange: Optional[str], default_ex: str) -> str:
+    ex = exchange if exchange is not None else default_ex
+    if ex not in SUPPORTED_EXCHANGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported exchange: {ex}. Supported: {', '.join(SUPPORTED_EXCHANGES)}",
+        )
+    return ex
+
+
 def _validate_symbol(symbol: str) -> str:
     norm = normalize_symbol(symbol)
     if norm not in COIN_MAP:
         raise HTTPException(status_code=404, detail=f"Unknown symbol: {symbol}")
     return norm
+
+
+def _mask_secret_token(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if len(s) <= 8:
+        return SECRET_MASK_MARKER
+    return f"{s[:4]}{SECRET_MASK_MARKER}{s[-4:]}"
+
+
+def _mask_webhook_url(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    parsed = urlsplit(s)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        parts = [p for p in parsed.path.split("/") if p]
+        if len(parts) >= 2:
+            masked_tail = f"{SECRET_MASK_MARKER}{parts[-1][-4:]}" if len(parts[-1]) > 4 else SECRET_MASK_MARKER
+            prefix_path = "/".join(parts[:-1])
+            return f"{parsed.scheme}://{parsed.netloc}/{prefix_path}/{masked_tail}"
+        return f"{parsed.scheme}://{parsed.netloc}/{SECRET_MASK_MARKER}"
+    return _mask_secret_token(s)
+
+
+def _sanitize_settings_for_api(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Never expose raw Telegram bot tokens or webhook secret URLs in HTTP API responses."""
+    out = dict(cfg)
+    raw_tg = str(cfg.get("telegram_bot_token") or "").strip()
+    raw_dc = str(cfg.get("discord_webhook_url") or "").strip()
+    raw_wh = str(cfg.get("generic_webhook_url") or "").strip()
+
+    out["telegram_bot_token"] = _mask_secret_token(raw_tg)
+    out["discord_webhook_url"] = _mask_webhook_url(raw_dc)
+    out["generic_webhook_url"] = _mask_webhook_url(raw_wh)
+    out["has_telegram_bot_token"] = bool(raw_tg)
+    out["has_discord_webhook_url"] = bool(raw_dc)
+    out["has_generic_webhook_url"] = bool(raw_wh)
+    return out
 
 
 def create_app(
@@ -261,9 +316,7 @@ def create_app(
     ) -> Dict[str, Any]:
         cfg = state.db.get_settings()
         tf = _validate_timeframe(timeframe, str(cfg.get("timeframe", "1h")))
-        ex = exchange or str(cfg.get("exchange", "auto"))
-        if ex not in ("auto", "binance", "bitkub", "offline"):
-            raise HTTPException(status_code=400, detail=f"Unsupported exchange: {ex}")
+        ex = _validate_exchange(exchange, str(cfg.get("exchange", "auto")))
         symbols = state.db.get_enabled_symbols()
 
         res = await state.scanner.scan_market(
@@ -281,7 +334,7 @@ def create_app(
         return res
 
     # ---- Single-Coin Deep Inspector ----
-    @application.get("/api/coin/{symbol}")
+    @application.get("/api/coin/{symbol:path}")
     async def api_coin_detail(
         symbol: str,
         timeframe: Optional[str] = Query(default=None),
@@ -292,7 +345,7 @@ def create_app(
         norm_sym = _validate_symbol(symbol)
         cfg = state.db.get_settings()
         tf = _validate_timeframe(timeframe, str(cfg.get("timeframe", "1h")))
-        ex = exchange or str(cfg.get("exchange", "auto"))
+        ex = _validate_exchange(exchange, str(cfg.get("exchange", "auto")))
         return await state.scanner.inspect_coin(
             symbol=norm_sym,
             timeframe=tf,
@@ -316,7 +369,10 @@ def create_app(
         rsi_overbought: float = Query(default=70.0, ge=55.0, le=90.0),
     ) -> Dict[str, Any]:
         norm_sym = _validate_symbol(symbol)
-        return run_180d_backtest(
+        if rsi_oversold >= rsi_overbought:
+            raise HTTPException(status_code=400, detail="rsi_oversold must be less than rsi_overbought")
+        return await asyncio.to_thread(
+            run_180d_backtest,
             symbol=norm_sym,
             use_ema200_filter=use_ema200_filter,
             use_volume_filter=use_volume_filter,
@@ -329,7 +385,8 @@ def create_app(
     @application.post("/api/backtest")
     async def api_backtest_post(req: BacktestRequest) -> Dict[str, Any]:
         norm_sym = _validate_symbol(req.symbol)
-        return run_180d_backtest(
+        return await asyncio.to_thread(
+            run_180d_backtest,
             symbol=norm_sym,
             use_ema200_filter=req.use_ema200_filter,
             use_volume_filter=req.use_volume_filter,
@@ -343,11 +400,13 @@ def create_app(
     @application.get("/api/analytics")
     async def api_analytics(symbol: str = Query(default="BTC")) -> Dict[str, Any]:
         norm_sym = _validate_symbol(symbol)
-        bt = run_180d_backtest(symbol=norm_sym)
         basket_syms = ["BTC", "ETH", "SOL", "BNB", "LINK", "AVAX"]
+        bt, *basket_results = await asyncio.gather(
+            asyncio.to_thread(run_180d_backtest, symbol=norm_sym),
+            *[asyncio.to_thread(run_180d_backtest, symbol=s) for s in basket_syms],
+        )
         basket_rows = []
-        for s in basket_syms:
-            b = run_180d_backtest(symbol=s)
+        for s, b in zip(basket_syms, basket_results):
             w = b["winner"]
             basket_rows.append(
                 {
@@ -416,23 +475,62 @@ def create_app(
 
     @application.put("/api/watchlist")
     async def api_watchlist_put(req: WatchlistUpdateRequest) -> Dict[str, Any]:
-        state.db.update_watchlist(req.enabled_symbols)
+        normalized: List[str] = []
+        invalid: List[str] = []
+        seen: Set[str] = set()
+        for raw in req.enabled_symbols:
+            norm = normalize_symbol(raw)
+            if not norm:
+                continue
+            if norm not in COIN_MAP:
+                invalid.append(raw)
+                continue
+            if norm not in seen:
+                seen.add(norm)
+                normalized.append(norm)
+        if invalid:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported watchlist symbol(s): {', '.join(invalid[:5])}",
+            )
+        if not normalized:
+            raise HTTPException(
+                status_code=400,
+                detail="Watchlist must include at least one valid supported symbol",
+            )
+        state.db.update_watchlist(normalized)
         return await api_watchlist_get()
 
     # ---- Settings ----
     @application.get("/api/settings")
     async def api_settings_get() -> Dict[str, Any]:
-        return state.db.get_settings()
+        return _sanitize_settings_for_api(state.db.get_settings())
 
     @application.put("/api/settings")
     async def api_settings_put(req: SettingsUpdateRequest) -> Dict[str, Any]:
         updates = req.model_dump(exclude_none=True)
-        if "timeframe" in updates and updates["timeframe"] not in SUPPORTED_TIMEFRAMES:
-            raise HTTPException(status_code=400, detail=f"Unsupported timeframe: {updates['timeframe']}")
-        if "exchange" in updates and updates["exchange"] not in ("auto", "binance", "bitkub", "offline"):
-            raise HTTPException(status_code=400, detail=f"Unsupported exchange: {updates['exchange']}")
+        if "timeframe" in updates:
+            _validate_timeframe(updates["timeframe"], "1h")
+        if "exchange" in updates:
+            _validate_exchange(updates["exchange"], "auto")
+
+        current_cfg = state.db.get_settings()
+        eff_oversold = float(updates.get("rsi_oversold", current_cfg.get("rsi_oversold", 30.0)))
+        eff_overbought = float(updates.get("rsi_overbought", current_cfg.get("rsi_overbought", 70.0)))
+        if eff_oversold >= eff_overbought:
+            raise HTTPException(status_code=400, detail="rsi_oversold must be strictly less than rsi_overbought")
+
+        # Preserve existing secrets if frontend sends back the masked sentinel value
+        for secret_key in ("telegram_bot_token", "discord_webhook_url", "generic_webhook_url"):
+            if secret_key in updates:
+                val = str(updates[secret_key]).strip()
+                if SECRET_MASK_MARKER in val:
+                    updates.pop(secret_key, None)
+                else:
+                    updates[secret_key] = val
+
         updated = state.db.update_settings(updates)
-        return updated
+        return _sanitize_settings_for_api(updated)
 
     # ---- Test Notification & Dry-Run Preview ----
     @application.post("/api/notify/test")
