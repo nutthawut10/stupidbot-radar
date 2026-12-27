@@ -55,12 +55,14 @@ class RadarScanner:
                 rsi_oversold=rsi_oversold,
                 rsi_overbought=rsi_overbought,
                 volume_spike_threshold=volume_spike_threshold,
+                timeframe=tf,
             )
             spec = get_coin_spec(sym)
             latest = analysis["latest"]
 
             # Compact sparkline (last 24 close prices) for sleek scanner table visuals
             closes_24 = analysis["series"]["close"][-24:]
+            quote_currency = "THB" if src == "bitkub" else "USDT"
 
             rows.append(
                 {
@@ -69,6 +71,7 @@ class RadarScanner:
                     "category": spec.category,
                     "timeframe": tf,
                     "data_source": src,
+                    "quote_currency": quote_currency,
                     "sparkline": closes_24,
                     **latest,
                 }
@@ -141,6 +144,7 @@ class RadarScanner:
             rsi_oversold=rsi_oversold,
             rsi_overbought=rsi_overbought,
             volume_spike_threshold=volume_spike_threshold,
+            timeframe=tf,
         )
         spec = get_coin_spec(sym)
         series = analysis["series"]
@@ -200,6 +204,7 @@ class RadarScanner:
             "category": spec.category,
             "timeframe": tf,
             "data_source": src,
+            "quote_currency": "THB" if src == "bitkub" else "USDT",
             "latest": analysis["latest"],
             "chart": {
                 **sliced,

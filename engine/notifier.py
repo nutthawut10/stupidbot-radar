@@ -27,6 +27,7 @@ def build_rich_alert_payloads(signal: Dict[str, Any]) -> Dict[str, Any]:
     payloads for any scanned coin signal.
     """
     sym = str(signal.get("symbol", "BTC")).upper()
+    quote = str(signal.get("quote_currency", "USDT")).upper()
     tf = str(signal.get("timeframe", "1h"))
     verdict = str(signal.get("verdict", "STRONG BUY"))
     verdict_th = str(signal.get("verdict_th", "ซื้อแรง — สัญญาณครบ"))
@@ -39,46 +40,43 @@ def build_rich_alert_payloads(signal: Dict[str, Any]) -> Dict[str, Any]:
     above_ema200 = bool(signal.get("above_ema200", True))
     now_th = datetime.now(THAILAND_TZ).strftime("%Y-%m-%d %H:%M:%S ICT")
 
-    price_str = f"${price:,.6f}" if price < 0.01 else (f"${price:,.4f}" if price < 10 else f"${price:,.2f}")
+    ccy = "฿" if quote == "THB" else "$"
+    price_str = f"{ccy}{price:,.6f}" if price < 0.01 else (f"{ccy}{price:,.4f}" if price < 10 else f"{ccy}{price:,.2f}")
     is_bull = verdict in ("STRONG BUY", "BUY WATCH")
-    emoji = "🟢" if verdict == "STRONG BUY" else ("🔵" if verdict == "BUY WATCH" else ("🔴" if verdict == "STRONG SELL" else "🟠"))
-    embed_color = 0x10B981 if verdict == "STRONG BUY" else (0x2563EB if verdict == "BUY WATCH" else (0xEF4444 if verdict == "STRONG SELL" else 0xF59E0B))
-    trigger_line = " • ".join(triggers) if triggers else "CDC Action Zone Signal"
+    embed_color = 0x10B981 if verdict == "STRONG BUY" else (0x1E40AF if verdict == "BUY WATCH" else (0xB91C1C if verdict == "STRONG SELL" else 0xB45309))
+    trigger_line = " · ".join(triggers) if triggers else "CDC Action Zone"
 
     summary_text = (
-        f"{emoji} {sym}/USDT [{tf}] {verdict} ({score:.1f}/100) — "
+        f"{sym}/{quote} [{tf}] {verdict} ({score:.1f}/100) — "
         f"CDC {zone} | RSI {rsi:.1f} | Vol {vol_ratio:.2f}x | {price_str}"
     )
 
     telegram_text = (
-        f"{emoji} <b>StupidBot Radar Alert — {sym}/USDT ({tf})</b>\n"
-        f"━━━━━━━━━━━━━━━\n"
-        f"🎯 <b>สัญญาณ:</b> {verdict} ({verdict_th})\n"
-        f"💰 <b>ราคา:</b> {price_str}\n"
-        f"📊 <b>CDC Zone:</b> {zone} | <b>EMA200:</b> {'เหนือเส้น (ขาขึ้น)' if above_ema200 else 'ใต้เส้น (ขาลง)'}\n"
-        f"⚡ <b>RSI(14):</b> {rsi:.1f} | <b>Volume:</b> {vol_ratio:.2f}x SMA20\n"
-        f"🏆 <b>Radar Score:</b> {score:.1f} / 100\n"
-        f"🔎 <b>เงื่อนไขที่เข้า:</b> {trigger_line}\n"
-        f"🕒 {now_th}\n"
-        f"<i>⚠️ Not Financial Advice — StupidBot Radar v1.0</i>"
+        f"<b>StupidBot Radar — {sym}/{quote} ({tf})</b>\n"
+        f"สัญญาณ: <b>{verdict}</b> ({verdict_th})\n"
+        f"ราคา: {price_str} | Score: {score:.1f}/100\n"
+        f"CDC: {zone} | EMA200: {'เหนือเส้น' if above_ema200 else 'ใต้เส้น'}\n"
+        f"RSI(14): {rsi:.1f} | Vol: {vol_ratio:.2f}x SMA20\n"
+        f"เงื่อนไข: {trigger_line}\n"
+        f"{now_th} · Not Financial Advice"
     )
 
     discord_payload = {
         "username": "StupidBot Radar",
         "embeds": [
             {
-                "title": f"{emoji} {sym}/USDT [{tf}] — {verdict}",
-                "description": f"**{verdict_th}**\nเงื่อนไขที่เข้า: `{trigger_line}`",
+                "title": f"{sym}/{quote} [{tf}] — {verdict}",
+                "description": f"**{verdict_th}**\nเงื่อนไข: `{trigger_line}`",
                 "color": embed_color,
                 "fields": [
-                    {"name": "ราคาปัจจุบัน", "value": price_str, "inline": True},
+                    {"name": "ราคา", "value": price_str, "inline": True},
                     {"name": "Radar Score", "value": f"**{score:.1f} / 100**", "inline": True},
                     {"name": "CDC Zone", "value": zone, "inline": True},
                     {"name": "RSI (14)", "value": f"{rsi:.1f}", "inline": True},
-                    {"name": "Volume Spike", "value": f"{vol_ratio:.2f}x SMA20", "inline": True},
-                    {"name": "Macro EMA200", "value": "Above ✅" if above_ema200 else "Below ⚠️", "inline": True},
+                    {"name": "Volume", "value": f"{vol_ratio:.2f}x SMA20", "inline": True},
+                    {"name": "EMA 200", "value": "Above" if above_ema200 else "Below", "inline": True},
                 ],
-                "footer": {"text": f"StupidBot Radar v1.0 (@nutthawut10) • {now_th}"},
+                "footer": {"text": f"StupidBot Radar v1.0 (@nutthawut10) · {now_th}"},
             }
         ],
     }
@@ -87,7 +85,8 @@ def build_rich_alert_payloads(signal: Dict[str, Any]) -> Dict[str, Any]:
         "source": "StupidBot Radar v1.0",
         "timestamp_ict": now_th,
         "symbol": sym,
-        "pair": f"{sym}/USDT",
+        "pair": f"{sym}/{quote}",
+        "quote_currency": quote,
         "timeframe": tf,
         "verdict": verdict,
         "verdict_th": verdict_th,

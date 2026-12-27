@@ -368,7 +368,9 @@ def test_fastapi_rest_endpoints_full_coverage(tmp_path: Path):
     app = create_app(db_path=tmp_path / "api_test.db", prefer_offline=True)
     with TestClient(app) as client:
         # Dashboard & static/brand assets
-        assert client.get("/").status_code == 200
+        root_resp = client.get("/")
+        assert root_resp.status_code == 200
+        assert "no-cache" in root_resp.headers.get("cache-control", "")
         assert client.get("/static/app.js").status_code == 200
         assert client.get("/static/styles.css").status_code == 200
         assert client.get("/brand/logo-horizontal.svg").status_code == 200
@@ -677,5 +679,94 @@ def test_require_ema200_filter_blocks_countertrend_buy_alerts(tmp_path: Path):
     dispatched_allowed = asyncio.run(notifier.evaluate_scan_alerts(fake_scan))
     assert len(dispatched_allowed) == 1
     assert dispatched_allowed[0]["symbol"] == "XRP"
+
+
+def test_24h_change_respects_timeframe_bars():
+    # Build 120 bars where bar[-2]=100, bar[-7]=80, bar[-25]=50, bar[-97]=40, and bar[-1]=120
+    closes = np.full(120, 100.0)
+    closes[-97] = 40.0   # 96 bars ago -> 24h on 15m (+200%)
+    closes[-25] = 50.0   # 24 bars ago -> 24h on 1h  (+140%)
+    closes[-7] = 80.0    # 6 bars ago  -> 24h on 4h  (+50%)
+    closes[-2] = 100.0   # 1 bar ago   -> 24h on 1d  (+20%)
+    closes[-1] = 120.0
+    candles = [
+        {"open": c, "high": c, "low": c, "close": c, "volume": 1000.0, "time_iso": f"2026-01-01 {i:02d}:00"}
+        for i, c in enumerate(closes)
+    ]
+
+    assert analyze_ohlcv(candles, timeframe="15m")["latest"]["change_24h_pct"] == pytest.approx(200.0, abs=0.1)
+    assert analyze_ohlcv(candles, timeframe="1h")["latest"]["change_24h_pct"] == pytest.approx(140.0, abs=0.1)
+    assert analyze_ohlcv(candles, timeframe="4h")["latest"]["change_24h_pct"] == pytest.approx(50.0, abs=0.1)
+    assert analyze_ohlcv(candles, timeframe="1d")["latest"]["change_24h_pct"] == pytest.approx(20.0, abs=0.1)
+
+
+def test_market_feed_smart_circuit_breaker_and_quote_currency():
+    feed = MarketFeed(prefer_offline=False)
+    # 1 or 2 transient failures must NOT trip the global circuit breaker
+    feed._record_net_failure(rate_limited=False)
+    assert feed._last_network_fail_ts == 0.0
+    feed._record_net_failure(rate_limited=False)
+    assert feed._last_network_fail_ts == 0.0
+    # A success resets the counter
+    feed._record_net_success()
+    assert feed._consecutive_net_errors == 0
+    # 3 consecutive failures trip the circuit breaker
+    feed._record_net_failure(rate_limited=False)
+    feed._record_net_failure(rate_limited=False)
+    feed._record_net_failure(rate_limited=False)
+    assert feed._last_network_fail_ts > 0.0
+
+    # Scanner exposes quote_currency ('USDT' for offline/binance, 'THB' for bitkub)
+    offline_scanner = RadarScanner(feed=MarketFeed(prefer_offline=True))
+    res = asyncio.run(offline_scanner.scan_market(symbols=["BTC"], timeframe="1h", force_offline=True))
+    assert res["coins"][0]["quote_currency"] == "USDT"
+    detail = asyncio.run(offline_scanner.inspect_coin("BTC", timeframe="1h", force_offline=True))
+    assert detail["quote_currency"] == "USDT"
+
+
+def test_alert_payloads_emoji_free_and_thb_currency():
+    import re
+
+    emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF]")
+    signal_thb = {
+        "symbol": "BTC",
+        "quote_currency": "THB",
+        "timeframe": "1h",
+        "verdict": "STRONG BUY",
+        "verdict_th": "ซื้อแรง",
+        "cdc_zone": "GREEN",
+        "price": 3150000.0,
+        "rsi": 60.0,
+        "volume_ratio": 2.2,
+        "radar_score": 86.0,
+        "above_ema200": True,
+        "triggers": ["CDC Green Flip"],
+    }
+    p = build_rich_alert_payloads(signal_thb)
+    assert "BTC/THB" in p["summary"]
+    assert "฿3,150,000.00" in p["summary"]
+    assert not emoji_re.search(p["summary"])
+    assert not emoji_re.search(p["telegram"]["text"])
+    assert not emoji_re.search(p["discord"]["embeds"][0]["title"])
+
+
+def test_backtest_dynamic_vol_label_and_local_bundled_assets(tmp_path: Path):
+    bt = run_180d_backtest(symbol="BTC", volume_spike_threshold=2.2)
+    vol_bucket = next(x for x in bt["charts"]["pie_triggers"] if x["key"] == "Volume Breakout")
+    assert "2.2x" in vol_bucket["name"]
+
+    app = create_app(db_path=tmp_path / "assets_test.db", prefer_offline=True)
+    with TestClient(app) as client:
+        for asset in (
+            "/static/fonts/Prompt-Regular.ttf",
+            "/static/fonts/Prompt-Medium.ttf",
+            "/static/fonts/Prompt-SemiBold.ttf",
+            "/static/fonts/Prompt-Bold.ttf",
+            "/static/vendor/echarts.min.js",
+        ):
+            resp = client.get(asset)
+            assert resp.status_code == 200, f"Missing bundled static asset: {asset}"
+            assert len(resp.content) > 10000
+
 
 

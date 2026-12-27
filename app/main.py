@@ -97,6 +97,7 @@ class RadarServiceState:
         self.last_scan: Optional[Dict[str, Any]] = None
         self.last_tick_at: Optional[str] = None
         self._bg_task: Optional[asyncio.Task[Any]] = None
+        self._tick_lock = asyncio.Lock()
 
     async def run_tick(
         self,
@@ -104,39 +105,40 @@ class RadarServiceState:
         dispatch_alerts: bool = False,
         force_offline: bool = False,
     ) -> Dict[str, Any]:
-        cfg = self.db.get_settings()
-        tf = timeframe if timeframe in SUPPORTED_TIMEFRAMES else str(cfg.get("timeframe", "1h"))
-        symbols = self.db.get_enabled_symbols()
+        async with self._tick_lock:
+            cfg = self.db.get_settings()
+            tf = timeframe if timeframe in SUPPORTED_TIMEFRAMES else str(cfg.get("timeframe", "1h"))
+            symbols = self.db.get_enabled_symbols()
 
-        scan_res = await self.scanner.scan_market(
-            symbols=symbols,
-            timeframe=tf,
-            exchange=str(cfg.get("exchange", "auto")),
-            rsi_oversold=float(cfg.get("rsi_oversold", 30.0)),
-            rsi_overbought=float(cfg.get("rsi_overbought", 70.0)),
-            volume_spike_threshold=float(cfg.get("volume_spike_threshold", 1.8)),
-            force_offline=force_offline,
-        )
-        self.scan_count += 1
-        self.last_scan = scan_res
-        self.last_tick_at = datetime.now(THAILAND_TZ).strftime("%Y-%m-%d %H:%M:%S ICT")
+            scan_res = await self.scanner.scan_market(
+                symbols=symbols,
+                timeframe=tf,
+                exchange=str(cfg.get("exchange", "auto")),
+                rsi_oversold=float(cfg.get("rsi_oversold", 30.0)),
+                rsi_overbought=float(cfg.get("rsi_overbought", 70.0)),
+                volume_spike_threshold=float(cfg.get("volume_spike_threshold", 1.8)),
+                force_offline=force_offline,
+            )
+            self.scan_count += 1
+            self.last_scan = scan_res
+            self.last_tick_at = datetime.now(THAILAND_TZ).strftime("%Y-%m-%d %H:%M:%S ICT")
 
-        triggered_alerts: List[Dict[str, Any]] = []
-        if dispatch_alerts:
-            triggered_alerts = await self.notifier.evaluate_scan_alerts(scan_res, settings=cfg)
+            triggered_alerts: List[Dict[str, Any]] = []
+            if dispatch_alerts:
+                triggered_alerts = await self.notifier.evaluate_scan_alerts(scan_res, settings=cfg)
 
-        payload = {
-            "event": "scan_update",
-            "auto_running": self.auto_running,
-            "scan_count": self.scan_count,
-            "triggered_alerts": triggered_alerts,
-            "scan": scan_res,
-        }
-        await self.ws_hub.broadcast(payload)
-        return payload
+            payload = {
+                "event": "scan_update",
+                "auto_running": self.auto_running,
+                "scan_count": self.scan_count,
+                "triggered_alerts": triggered_alerts,
+                "scan": scan_res,
+            }
+            await self.ws_hub.broadcast(payload)
+            return payload
 
     async def start_auto_scanner(self) -> Dict[str, Any]:
-        if not self.auto_running:
+        if not self.auto_running or self._bg_task is None or self._bg_task.done():
             self.auto_running = True
             self._bg_task = asyncio.create_task(self._scanner_loop())
         await self.ws_hub.broadcast({"event": "scanner_status", "auto_running": True})
@@ -293,7 +295,10 @@ def create_app(
         index_path = STATIC_DIR / "index.html"
         if not index_path.exists():
             raise HTTPException(status_code=404, detail="Dashboard index.html not found")
-        return FileResponse(str(index_path))
+        return FileResponse(
+            str(index_path),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
 
     # ---- Health ----
     @application.get("/api/health")
@@ -548,6 +553,7 @@ def create_app(
         )
         signal_snapshot = {
             "symbol": detail["symbol"],
+            "quote_currency": detail.get("quote_currency", "USDT"),
             "timeframe": tf,
             **detail["latest"],
         }

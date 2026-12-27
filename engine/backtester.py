@@ -344,7 +344,7 @@ def run_180d_backtest(
         {
             "key": "raw_ema",
             "name": "Raw EMA 12/26 Cross",
-            "name_th": "EMA 12/26 ตัดกันตรงๆ",
+            "name_th": "EMA 12/26 ตัดกัน",
             "color": "#94A3B8",
             "total_trades": res_raw["total_trades"],
             "winning_trades": res_raw["winning_trades"],
@@ -361,7 +361,7 @@ def run_180d_backtest(
             "key": "cdc_only",
             "name": "CDC Action Zone Only",
             "name_th": "CDC Action Zone เดี่ยว",
-            "color": "#38BDF8",
+            "color": "#475569",
             "total_trades": res_cdc["total_trades"],
             "winning_trades": res_cdc["winning_trades"],
             "losing_trades": res_cdc["losing_trades"],
@@ -377,7 +377,7 @@ def run_180d_backtest(
             "key": "rsi_reversion",
             "name": "RSI 30/70 Mean Reversion",
             "name_th": "RSI 30/70 กลับตัว",
-            "color": "#F59E0B",
+            "color": "#B45309",
             "total_trades": res_rsi["total_trades"],
             "winning_trades": res_rsi["winning_trades"],
             "losing_trades": res_rsi["losing_trades"],
@@ -392,8 +392,8 @@ def run_180d_backtest(
         {
             "key": "radar_pro",
             "name": "StupidBot Radar Pro",
-            "name_th": "Radar Pro (CDC+RSI+Vol+EMA200)",
-            "color": "#10B981",
+            "name_th": "CDC + RSI + Vol + EMA200",
+            "color": "#047857",
             "total_trades": res_radar["total_trades"],
             "winning_trades": res_radar["winning_trades"],
             "losing_trades": res_radar["losing_trades"],
@@ -410,35 +410,35 @@ def run_180d_backtest(
     # ---- Chart 2: Donut — Signal Quality Attribution ----
     donut_data = [
         {
-            "name": "Winning Signals (ชนะจริง)",
+            "name": "ชนะจริง",
             "value": res_radar["winning_trades"],
-            "color": "#10B981",
+            "color": "#047857",
         },
         {
-            "name": "False Signals Filtered (กรองหลอกทิ้ง)",
+            "name": "กรองสัญญาณหลอก",
             "value": false_signals_filtered,
-            "color": "#2563EB",
+            "color": "#1E40AF",
         },
         {
-            "name": "Stopped-Out Signals (คัดลอสตามวินัย)",
+            "name": "คัดลอสตามแผน",
             "value": res_radar["losing_trades"],
-            "color": "#EF4444",
+            "color": "#B91C1C",
         },
     ]
 
     # ---- Chart 3: Pie — Active Signal Share by Trigger Rule ----
     # Guarantee all 4 buckets are populated from actual observed multi-coin triggers
     pie_colors = {
-        "CDC Green Flip": "#10B981",
-        "Volume Breakout": "#2563EB",
-        "RSI Oversold Bounce": "#F59E0B",
-        "Full Multi-Confluence": "#0B3954",
+        "CDC Green Flip": "#047857",
+        "Volume Breakout": "#1E40AF",
+        "RSI Oversold Bounce": "#B45309",
+        "Full Multi-Confluence": "#111827",
     }
     pie_labels_th = {
-        "CDC Green Flip": "CDC แท่งเขียวแรก",
-        "Volume Breakout": "Volume พุ่งทะลุ 1.8x+",
+        "CDC Green Flip": "CDC เขียวแรก",
+        "Volume Breakout": f"Volume >= {float(volume_spike_threshold):.1f}x",
         "RSI Oversold Bounce": "RSI เด้งจาก Oversold",
-        "Full Multi-Confluence": "ครบสูตร 3 ชั้น (Pro)",
+        "Full Multi-Confluence": "ครบสูตร 3 ชั้น",
     }
     pie_data = [
         {
@@ -475,6 +475,7 @@ def run_180d_backtest(
 
     heatmap_cells: List[List[Any]] = []
     best_cell = {"day_th": "อ.", "hour": 21, "win_rate": 0.0, "count": 0}
+    fallback_best = {"day_th": "อ.", "hour": 21, "win_rate": 0.0, "count": 0}
     for d in range(7):
         for h in range(24):
             cnt = int(hm_total[d, h])
@@ -484,6 +485,10 @@ def run_180d_backtest(
             heatmap_cells.append([h, d, wr, cnt])
             if cnt >= 6 and wr > best_cell["win_rate"]:
                 best_cell = {"day_th": DAY_NAMES_TH[d], "hour": h, "win_rate": wr, "count": cnt}
+            if cnt > 0 and wr > fallback_best["win_rate"]:
+                fallback_best = {"day_th": DAY_NAMES_TH[d], "hour": h, "win_rate": wr, "count": cnt}
+    if best_cell["count"] == 0 and fallback_best["count"] > 0:
+        best_cell = fallback_best
 
     # ---- Chart 5: Equity Curve (sampled cleanly every 24h -> 180 daily points) ----
     step = 24

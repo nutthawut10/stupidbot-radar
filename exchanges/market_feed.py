@@ -42,7 +42,7 @@ class MarketFeed:
     def __init__(
         self,
         cache_ttl_sec: float = 45.0,
-        timeout_sec: float = 4.0,
+        timeout_sec: float = 6.0,
         prefer_offline: bool = False,
     ) -> None:
         self.cache_ttl_sec = cache_ttl_sec
@@ -51,11 +51,24 @@ class MarketFeed:
         # Cache key: (source_pref, symbol, timeframe, limit) -> (expires_at, source_used, candles)
         self._cache: Dict[Tuple[str, str, str, int], Tuple[float, str, List[Dict[str, Any]]]] = {}
         self._last_network_fail_ts: float = 0.0
+        self._consecutive_net_errors: int = 0
         self._network_cooldown_sec: float = 60.0
 
     def clear_cache(self) -> None:
         self._cache.clear()
         self._last_network_fail_ts = 0.0
+        self._consecutive_net_errors = 0
+
+    def _record_net_success(self) -> None:
+        self._consecutive_net_errors = 0
+
+    def _record_net_failure(self, rate_limited: bool = False) -> None:
+        if rate_limited:
+            self._last_network_fail_ts = time.monotonic()
+            return
+        self._consecutive_net_errors += 1
+        if self._consecutive_net_errors >= 3:
+            self._last_network_fail_ts = time.monotonic()
 
     async def fetch_ohlcv(
         self,
@@ -64,6 +77,7 @@ class MarketFeed:
         limit: int = 260,
         exchange: str = "auto",
         force_offline: bool = False,
+        client: Optional[httpx.AsyncClient] = None,
     ) -> Tuple[List[Dict[str, Any]], str]:
         """
         Return `(candles, source_used)` where `source_used` is one of:
@@ -83,7 +97,7 @@ class MarketFeed:
         if cached and cached[0] > now:
             return cached[2], cached[1]
 
-        # If recent live calls timed out globally, avoid hanging every symbol
+        # If recent live calls timed out globally (or hit rate limit), avoid hanging every symbol
         if self._last_network_fail_ts and (now - self._last_network_fail_ts) < self._network_cooldown_sec:
             candles = list(generate_ohlcv_series(sym, tf, bars=lim, for_backtest=False))
             return candles, "offline_sim"
@@ -92,14 +106,14 @@ class MarketFeed:
         source_used = "offline_sim"
 
         if ex in ("auto", "binance"):
-            candles = await self._fetch_binance(sym, tf, lim)
+            candles = await self._fetch_binance(sym, tf, lim, client=client)
             if candles and len(candles) >= 60:
                 source_used = "binance"
 
         if not candles and ex in ("auto", "bitkub"):
             spec = COIN_MAP.get(sym)
             if spec is None or spec.bitkub_supported:
-                candles = await self._fetch_bitkub(sym, tf, lim)
+                candles = await self._fetch_bitkub(sym, tf, lim, client=client)
                 if candles and len(candles) >= 60:
                     source_used = "bitkub"
 
@@ -118,12 +132,14 @@ class MarketFeed:
         limit: int = 260,
         exchange: str = "auto",
         force_offline: bool = False,
-        concurrency: int = 8,
+        concurrency: int = 12,
     ) -> Dict[str, Tuple[List[Dict[str, Any]], str]]:
-        """Fetch OHLCV concurrently across multiple symbols with bounded semaphore."""
+        """Fetch OHLCV concurrently across multiple symbols sharing a single pooled HTTP client."""
         sem = asyncio.Semaphore(concurrency)
+        ex = (exchange or "auto").lower()
+        need_http = not (force_offline or self.prefer_offline or ex == "offline")
 
-        async def _worker(sym: str) -> Tuple[str, Tuple[List[Dict[str, Any]], str]]:
+        async def _worker(sym: str, shared_client: Optional[httpx.AsyncClient]) -> Tuple[str, Tuple[List[Dict[str, Any]], str]]:
             async with sem:
                 res = await self.fetch_ohlcv(
                     sym,
@@ -131,49 +147,61 @@ class MarketFeed:
                     limit=limit,
                     exchange=exchange,
                     force_offline=force_offline,
+                    client=shared_client,
                 )
                 return sym, res
 
-        pairs = await asyncio.gather(*[_worker(s) for s in symbols])
-        return dict(pairs)
+        if not need_http:
+            pairs = await asyncio.gather(*[_worker(s, None) for s in symbols])
+            return dict(pairs)
+
+        limits = httpx.Limits(max_connections=16, max_keepalive_connections=16)
+        async with httpx.AsyncClient(timeout=self.timeout_sec, limits=limits) as shared_client:
+            pairs = await asyncio.gather(*[_worker(s, shared_client) for s in symbols])
+            return dict(pairs)
 
     async def _fetch_binance(
         self,
         symbol: str,
         timeframe: str,
         limit: int,
+        client: Optional[httpx.AsyncClient] = None,
     ) -> Optional[List[Dict[str, Any]]]:
         pair = f"{symbol}USDT"
         params = {"symbol": pair, "interval": timeframe, "limit": limit}
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
+            if client is not None:
                 resp = await client.get(BINANCE_KLINES_URL, params=params)
-                if resp.status_code in (418, 429):
-                    self._last_network_fail_ts = time.monotonic()
-                    return None
-                if resp.status_code != 200:
-                    return None
-                raw = resp.json()
-                if not isinstance(raw, list) or len(raw) < 60:
-                    return None
-                candles: List[Dict[str, Any]] = []
-                for row in raw:
-                    ts_ms = int(row[0])
-                    dt_th = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).astimezone(THAILAND_TZ)
-                    candles.append(
-                        {
-                            "timestamp": ts_ms,
-                            "time_iso": dt_th.strftime("%Y-%m-%d %H:%M"),
-                            "open": float(row[1]),
-                            "high": float(row[2]),
-                            "low": float(row[3]),
-                            "close": float(row[4]),
-                            "volume": float(row[5]),
-                        }
-                    )
-                return candles
+            else:
+                async with httpx.AsyncClient(timeout=self.timeout_sec) as own_client:
+                    resp = await own_client.get(BINANCE_KLINES_URL, params=params)
+            if resp.status_code in (418, 429):
+                self._record_net_failure(rate_limited=True)
+                return None
+            if resp.status_code != 200:
+                return None
+            raw = resp.json()
+            if not isinstance(raw, list) or len(raw) < 60:
+                return None
+            self._record_net_success()
+            candles: List[Dict[str, Any]] = []
+            for row in raw:
+                ts_ms = int(row[0])
+                dt_th = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).astimezone(THAILAND_TZ)
+                candles.append(
+                    {
+                        "timestamp": ts_ms,
+                        "time_iso": dt_th.strftime("%Y-%m-%d %H:%M"),
+                        "open": float(row[1]),
+                        "high": float(row[2]),
+                        "low": float(row[3]),
+                        "close": float(row[4]),
+                        "volume": float(row[5]),
+                    }
+                )
+            return candles
         except (httpx.HTTPError, ValueError, KeyError, OSError):
-            self._last_network_fail_ts = time.monotonic()
+            self._record_net_failure(rate_limited=False)
             return None
 
     async def _fetch_bitkub(
@@ -181,6 +209,7 @@ class MarketFeed:
         symbol: str,
         timeframe: str,
         limit: int,
+        client: Optional[httpx.AsyncClient] = None,
     ) -> Optional[List[Dict[str, Any]]]:
         resolution = BITKUB_RESOLUTION_MAP.get(timeframe, "60")
         now_sec = int(time.time())
@@ -193,42 +222,46 @@ class MarketFeed:
             "to": now_sec,
         }
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
+            if client is not None:
                 resp = await client.get(BITKUB_HISTORY_URL, params=params)
-                if resp.status_code in (418, 429):
-                    self._last_network_fail_ts = time.monotonic()
-                    return None
-                if resp.status_code != 200:
-                    return None
-                data = resp.json()
-                if not isinstance(data, dict) or data.get("s") != "ok":
-                    return None
-                ts_list = data.get("t", [])
-                if len(ts_list) < 60:
-                    return None
-                candles: List[Dict[str, Any]] = []
-                for t_s, o, h, l, c, v in zip(
-                    ts_list[-limit:],
-                    data.get("o", [])[-limit:],
-                    data.get("h", [])[-limit:],
-                    data.get("l", [])[-limit:],
-                    data.get("c", [])[-limit:],
-                    data.get("v", [])[-limit:],
-                ):
-                    ts_ms = int(t_s) * 1000
-                    dt_th = datetime.fromtimestamp(int(t_s), tz=timezone.utc).astimezone(THAILAND_TZ)
-                    candles.append(
-                        {
-                            "timestamp": ts_ms,
-                            "time_iso": dt_th.strftime("%Y-%m-%d %H:%M"),
-                            "open": float(o),
-                            "high": float(h),
-                            "low": float(l),
-                            "close": float(c),
-                            "volume": float(v),
-                        }
-                    )
-                return candles
+            else:
+                async with httpx.AsyncClient(timeout=self.timeout_sec) as own_client:
+                    resp = await own_client.get(BITKUB_HISTORY_URL, params=params)
+            if resp.status_code in (418, 429):
+                self._record_net_failure(rate_limited=True)
+                return None
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            if not isinstance(data, dict) or data.get("s") != "ok":
+                return None
+            ts_list = data.get("t", [])
+            if len(ts_list) < 60:
+                return None
+            self._record_net_success()
+            candles: List[Dict[str, Any]] = []
+            for t_s, o, h, l, c, v in zip(
+                ts_list[-limit:],
+                data.get("o", [])[-limit:],
+                data.get("h", [])[-limit:],
+                data.get("l", [])[-limit:],
+                data.get("c", [])[-limit:],
+                data.get("v", [])[-limit:],
+            ):
+                ts_ms = int(t_s) * 1000
+                dt_th = datetime.fromtimestamp(int(t_s), tz=timezone.utc).astimezone(THAILAND_TZ)
+                candles.append(
+                    {
+                        "timestamp": ts_ms,
+                        "time_iso": dt_th.strftime("%Y-%m-%d %H:%M"),
+                        "open": float(o),
+                        "high": float(h),
+                        "low": float(l),
+                        "close": float(c),
+                        "volume": float(v),
+                    }
+                )
+            return candles
         except (httpx.HTTPError, ValueError, KeyError, OSError):
-            self._last_network_fail_ts = time.monotonic()
+            self._record_net_failure(rate_limited=False)
             return None

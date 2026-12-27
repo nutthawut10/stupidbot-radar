@@ -16,38 +16,40 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from data.market_data import TIMEFRAME_MINUTES
+
 CDC_ZONES = ("GREEN", "BLUE", "AQUA", "YELLOW", "ORANGE", "RED")
 
 CDC_ZONE_META: Dict[str, Dict[str, str]] = {
     "GREEN": {
-        "label_th": "เขียว — ขาขึ้นเต็มตัว",
+        "label_th": "ขาขึ้น",
         "label_en": "Bullish Uptrend",
-        "color": "#10B981",
+        "color": "#047857",
     },
     "BLUE": {
-        "label_th": "น้ำเงิน — เตรียมกลับตัวขึ้น",
+        "label_th": "เตรียมกลับตัวขึ้น",
         "label_en": "Pre-Buy Reversal",
-        "color": "#2563EB",
+        "color": "#1D4ED8",
     },
     "AQUA": {
-        "label_th": "ฟ้า — ย่อตัวน่าสะสม",
+        "label_th": "ย่อตัวในขาขึ้น",
         "label_en": "Buy Pullback",
-        "color": "#06B6D4",
+        "color": "#0F766E",
     },
     "YELLOW": {
-        "label_th": "เหลือง — เตือนพักตัวลง",
+        "label_th": "เตือนพักตัว",
         "label_en": "Pre-Sell Warning",
-        "color": "#F59E0B",
+        "color": "#B45309",
     },
     "ORANGE": {
-        "label_th": "ส้ม — รีบาวด์ในขาลง",
+        "label_th": "รีบาวด์ในขาลง",
         "label_en": "Bear Pullback",
-        "color": "#F97316",
+        "color": "#9A3412",
     },
     "RED": {
-        "label_th": "แดง — ขาลงชัดเจน",
+        "label_th": "ขาลง",
         "label_en": "Bearish Downtrend",
-        "color": "#EF4444",
+        "color": "#B91C1C",
     },
 }
 
@@ -405,6 +407,7 @@ def analyze_ohlcv(
     rsi_oversold: float = 30.0,
     rsi_overbought: float = 70.0,
     volume_spike_threshold: float = 1.8,
+    timeframe: str = "1h",
 ) -> Dict[str, Any]:
     """
     Run full indicator stack on an OHLCV candle series and return both:
@@ -429,8 +432,10 @@ def analyze_ohlcv(
 
     idx = len(candles) - 1
     prev_idx = max(0, idx - 1)
-    # 24-bar change (exact 24h on 1h timeframe)
-    change_ref_idx = max(0, idx - 24)
+    # Exact 24-hour lookback bars for the active timeframe (96 for 15m, 24 for 1h, 6 for 4h, 1 for 1d)
+    step_min = TIMEFRAME_MINUTES.get(timeframe, 60)
+    bars_24h = max(1, round(1440 / step_min))
+    change_ref_idx = max(0, idx - bars_24h)
     ref_close = closes[change_ref_idx] if closes[change_ref_idx] > 0 else closes[prev_idx]
     change_pct = ((closes[idx] - ref_close) / ref_close * 100.0) if ref_close > 0 else 0.0
 
@@ -493,17 +498,20 @@ def analyze_ohlcv(
         "last_bar_time": str(candles[idx].get("time_iso", "")),
     }
 
+    price_ref = float(closes[idx])
+    p_dec = 8 if price_ref < 0.001 else (4 if price_ref < 10 else 2)
+
     series = {
         "timestamps": [str(c.get("time_iso", "")) for c in candles],
-        "open": opens.tolist(),
-        "high": highs.tolist(),
-        "low": lows.tolist(),
-        "close": closes.tolist(),
-        "volume": volumes.tolist(),
-        "ema12": cdc["fast"].tolist(),
-        "ema26": cdc["slow"].tolist(),
-        "ema50": ema50.tolist(),
-        "ema200": ema200.tolist(),
+        "open": [round(float(x), p_dec) for x in opens],
+        "high": [round(float(x), p_dec) for x in highs],
+        "low": [round(float(x), p_dec) for x in lows],
+        "close": [round(float(x), p_dec) for x in closes],
+        "volume": [round(float(x), 2) for x in volumes],
+        "ema12": [round(float(x), p_dec) for x in cdc["fast"]],
+        "ema26": [round(float(x), p_dec) for x in cdc["slow"]],
+        "ema50": [round(float(x), p_dec) for x in ema50],
+        "ema200": [round(float(x), p_dec) for x in ema200],
         "cdc_zones": cdc["zones"],
         "fresh_buy": [bool(x) for x in cdc["fresh_buy"]],
         "fresh_sell": [bool(x) for x in cdc["fresh_sell"]],

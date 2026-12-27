@@ -1,9 +1,24 @@
 /* ==========================================================================
-   StupidBot Radar v1.0 — Interactive 5-Tab SaaS Frontend + ECharts v5
+   StupidBot Radar v1.0 — Compact Fintech Dashboard + Local Apache ECharts 5
    ========================================================================== */
 
 (() => {
-  const FONT_FAMILY = "'Prompt', 'IBM Plex Sans Thai', 'Inter', sans-serif";
+  const FONT_FAMILY = "'Prompt', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+
+  const PALETTE = {
+    textPrimary: "#111827",
+    textSecondary: "#6B7280",
+    textMuted: "#9CA3AF",
+    gridLine: "#F1F5F9",
+    axisLine: "#E5E7EB",
+    cobalt: "#1E40AF",
+    bull: "#047857",
+    bear: "#B91C1C",
+    warn: "#B45309",
+    slate: "#475569",
+    slateLight: "#94A3B8",
+    volNormal: "#CBD5E1",
+  };
 
   const state = {
     activeTab: "radar",
@@ -19,6 +34,8 @@
     watchlist: [],
     settings: null,
     ws: null,
+    wsRetryMs: 2500,
+    wsReconnectTimer: null,
     charts: {},
     lastCompactMode: null,
     reqSeq: { scan: 0, inspector: 0, backtest: 0, alerts: 0 },
@@ -40,15 +57,30 @@
     return window.innerWidth <= 640;
   }
 
+  function debounce(fn, waitMs = 220) {
+    let timer = null;
+    return (...args) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fn(...args), waitMs);
+    };
+  }
+
   function syncDynamicThresholdLabels() {
     const volThr = Number(state.settings?.volume_spike_threshold ?? 1.8).toFixed(1);
     const kpiLbl = $("kpiVolLabel");
-    if (kpiLbl) kpiLbl.textContent = `Volume พุ่ง ≥${volThr}x`;
+    if (kpiLbl) kpiLbl.textContent = `Volume >=${volThr}x`;
     const optLbl = $("optVolSpikeFilter");
-    if (optLbl) optLbl.textContent = `⚡ เฉพาะ Volume พุ่ง ≥${volThr}x`;
+    if (optLbl) optLbl.textContent = `Volume พุ่ง >=${volThr}x`;
     const inspSub = $("inspChartSub");
     if (inspSub) {
-      inspSub.textContent = `แถบสีเขียว = CDC Bullish Zone | แถบสีแดง = CDC Bearish Zone | แท่ง Volume สีเขียวเข้ม = พุ่ง ≥ ${volThr}x SMA20`;
+      inspSub.textContent = `พื้นเขียว = CDC Bullish · พื้นแดง = CDC Bearish · แท่งเขียว = Volume >= ${volThr}x SMA20`;
+    }
+    const btSlider = $("btVolThreshold");
+    const btVal = $("btVolThresholdVal");
+    if (btSlider && btVal && !state.backtestData) {
+      const clamped = Math.min(2.5, Math.max(1.2, Number(volThr)));
+      btSlider.value = clamped.toFixed(1);
+      btVal.textContent = `${clamped.toFixed(1)}x`;
     }
   }
 
@@ -58,16 +90,28 @@
     el.textContent = msg;
     el.classList.add("show");
     clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => el.classList.remove("show"), 3200);
+    showToast._t = setTimeout(() => el.classList.remove("show"), 3000);
   }
 
-  function fmtPrice(v) {
+  function fmtPrice(v, quote = "USDT") {
     const n = Number(v || 0);
-    if (n === 0) return "$0";
-    if (n < 0.001) return "$" + n.toFixed(8);
-    if (n < 1) return "$" + n.toFixed(4);
-    if (n < 100) return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 3 });
-    return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const prefix = String(quote || "USDT").toUpperCase() === "THB" ? "฿" : "$";
+    if (n === 0) return prefix + "0";
+    if (n < 0.001) return prefix + n.toFixed(8);
+    if (n < 1) return prefix + n.toFixed(4);
+    if (n < 100) return prefix + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+    return prefix + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function fmtAxisPrice(v, quote = "USDT", compact = false) {
+    const n = Number(v || 0);
+    const prefix = String(quote || "USDT").toUpperCase() === "THB" ? "฿" : "$";
+    if (n === 0) return prefix + "0";
+    if (n < 0.001) return prefix + n.toFixed(6);
+    if (n < 1) return prefix + n.toFixed(3);
+    if (n < 100) return prefix + n.toFixed(2);
+    if (compact && n >= 10000) return prefix + (n / 1000).toFixed(0) + "k";
+    return prefix + Math.round(n).toLocaleString("en-US");
   }
 
   function fmtPct(v) {
@@ -81,8 +125,8 @@
 
   function buildSparklineSvg(values) {
     if (!Array.isArray(values) || values.length < 2) return "";
-    const w = 78;
-    const h = 24;
+    const w = 68;
+    const h = 22;
     const min = Math.min(...values);
     const max = Math.max(...values);
     const span = max - min || 1;
@@ -94,8 +138,8 @@
       })
       .join(" ");
     const up = values[values.length - 1] >= values[0];
-    const stroke = up ? "#10B981" : "#EF4444";
-    return `<svg class="spark-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none"><polyline points="${pts}" stroke="${stroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const stroke = up ? PALETTE.bull : PALETTE.bear;
+    return `<svg class="spark-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none"><polyline points="${pts}" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   }
 
   function getOrInitChart(domId) {
@@ -184,15 +228,25 @@
     if (inspTf) inspTf.value = tf;
   }
 
+  function syncSortHeaders() {
+    document.querySelectorAll("#radarTable th.sortable").forEach((th) => {
+      const isCurrent = th.dataset.sort === state.sortKey;
+      th.classList.toggle("sort-asc", isCurrent && state.sortDir === "asc");
+      th.classList.toggle("sort-desc", isCurrent && state.sortDir === "desc");
+      th.setAttribute("aria-sort", isCurrent ? (state.sortDir === "asc" ? "ascending" : "descending") : "none");
+    });
+  }
+
   function renderScanDashboard(data) {
     if (!data) return;
     const sum = data.summary || {};
-    $("lastScanTime").textContent = data.scanned_at || "—";
+    const scannedAt = String(data.scanned_at || "—");
+    $("lastScanTime").textContent = scannedAt.replace(" ICT", "");
 
     const srcLabels = {
-      binance: "Binance Live REST",
-      bitkub: "Bitkub Live REST",
-      offline_sim: "Offline Multi-Regime 24-Coin",
+      binance: "Binance Live",
+      bitkub: "Bitkub Live (THB)",
+      offline_sim: "Offline Dataset",
     };
     $("dataSourceBadge").textContent = srcLabels[data.data_source] || data.data_source;
 
@@ -202,10 +256,10 @@
     $("kpiVolSpikes").textContent = sum.volume_spike_count ?? 0;
     $("kpiRsiAlerts").textContent = sum.rsi_alert_count ?? 0;
     $("kpiTopCoin").textContent = `${sum.top_opportunity || "BTC"} (${sum.top_opportunity_score ?? 0})`;
-    $("kpiAvgScore").textContent = `คะแนนเฉลี่ยทั้งตลาด: ${sum.avg_radar_score ?? 50}`;
+    $("kpiAvgScore").textContent = `เฉลี่ย ${sum.avg_radar_score ?? 50}`;
 
-    // Populate symbol selects cleanly if empty
     populateSymbolSelects((data.coins || []).map((c) => c.symbol));
+    syncSortHeaders();
     renderRadarTable();
   }
 
@@ -272,72 +326,69 @@
       return ((Number(av) || 0) - (Number(bv) || 0)) * dir;
     });
 
-    $("radarShowingCount").textContent = `แสดง ${rows.length} / ${(state.scanData.coins || []).length} เหรียญ`;
+    $("radarShowingCount").textContent = `${rows.length} / ${(state.scanData.coins || []).length} เหรียญ`;
 
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">ไม่พบเหรียญที่ตรงกับตัวกรอง ลองเปลี่ยนเงื่อนไขดูนะครับ</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">ไม่พบเหรียญที่ตรงกับเงื่อนไข</td></tr>`;
       return;
     }
 
     tbody.innerHTML = rows
       .map((r) => {
+        const quote = r.quote_currency || (r.data_source === "bitkub" ? "THB" : "USDT");
         const pctCls = r.change_24h_pct >= 0 ? "pct-up" : "pct-dn";
         const flipBadge = r.fresh_buy
-          ? `<span class="flip-badge">🔥 เขียวแรก</span>`
+          ? `<span class="flip-badge">เขียวแรก</span>`
           : r.fresh_sell
-          ? `<span class="flip-badge">⚠️ แดงแรก</span>`
+          ? `<span class="flip-badge">แดงแรก</span>`
           : "";
         const emaBadge = r.above_ema200
-          ? `<span class="ema-pill ema-above">เหนือ 200</span>`
-          : `<span class="ema-pill ema-below">ใต้ 200</span>`;
-        const rsiColor = r.rsi <= 30 ? "#10B981" : r.rsi >= 70 ? "#EF4444" : "#2563EB";
+          ? `<span class="ema-pill ema-above">เหนือ</span>`
+          : `<span class="ema-pill ema-below">ใต้</span>`;
+        const rsiColor = r.rsi <= 30 ? PALETTE.bull : r.rsi >= 70 ? PALETTE.bear : PALETTE.textPrimary;
         const divBadge =
           r.rsi_divergence && r.rsi_divergence !== "NONE"
-            ? `<span class="div-tag div-${r.rsi_divergence}">${r.rsi_divergence === "BULLISH" ? "BULL DIV" : "BEAR DIV"}</span>`
+            ? `<span class="div-tag div-${escapeHtml(r.rsi_divergence)}">${r.rsi_divergence === "BULLISH" ? "BULL" : "BEAR"}</span>`
             : "";
         const volCls = r.volume_spike ? "vol-badge vol-hot" : "vol-badge vol-normal";
-        const scoreColor = r.radar_score >= 75 ? "#10B981" : r.radar_score >= 60 ? "#2563EB" : r.radar_score <= 30 ? "#EF4444" : "#F59E0B";
+        const scoreColor = r.radar_score >= 75 ? PALETTE.bull : r.radar_score >= 60 ? PALETTE.cobalt : r.radar_score <= 30 ? PALETTE.bear : PALETTE.slate;
 
         const symSafe = escapeHtml(r.symbol);
         const nameSafe = escapeHtml(r.name);
-        const catSafe = escapeHtml(r.category);
         const zoneSafe = escapeHtml(r.cdc_zone);
         const verdictSafe = escapeHtml(r.verdict);
-        const divSafe = escapeHtml(r.rsi_divergence);
+        const quoteTag = quote === "THB" ? `<span class="quote-tag">THB</span>` : "";
 
         return `
           <tr>
             <td>
               <div class="coin-cell">
-                <span class="coin-avatar">${escapeHtml(String(r.symbol || "").slice(0, 4))}</span>
-                <div>
-                  <div class="coin-sym">${symSafe}</div>
-                  <div class="coin-meta">${nameSafe} • ${catSafe}</div>
-                </div>
+                <span class="coin-sym">${symSafe}</span>
+                <span class="coin-meta">${nameSafe}</span>
               </div>
             </td>
-            <td class="text-right mono-num"><strong>${fmtPrice(r.price)}</strong></td>
+            <td class="text-right num"><strong>${fmtPrice(r.price, quote)}</strong>${quoteTag}</td>
             <td class="text-right"><span class="pct-pill ${pctCls}">${fmtPct(r.change_24h_pct)}</span></td>
             <td class="text-center">${buildSparklineSvg(r.sparkline)}</td>
             <td><span class="zone-pill zone-${zoneSafe}">${zoneSafe}</span>${flipBadge}</td>
             <td class="text-center">${emaBadge}</td>
             <td>
               <div class="rsi-cell">
-                <span class="mono-num" style="min-width:34px;font-weight:700;color:${rsiColor}">${r.rsi.toFixed(1)}</span>
+                <span class="num" style="min-width:30px;font-weight:600;color:${rsiColor}">${r.rsi.toFixed(1)}</span>
                 <span class="rsi-bar-bg"><span class="rsi-bar-fill" style="width:${Math.min(100, r.rsi)}%;background:${rsiColor}"></span></span>
                 ${divBadge}
               </div>
             </td>
-            <td class="text-right"><span class="${volCls}">${r.volume_ratio.toFixed(2)}x${r.volume_spike ? " ⚡" : ""}</span></td>
+            <td class="text-right"><span class="${volCls}">${r.volume_ratio.toFixed(2)}x</span></td>
             <td class="text-right">
-              <div class="score-chip" style="justify-content:flex-end">
+              <div class="score-chip">
                 <span style="color:${scoreColor}">${r.radar_score.toFixed(1)}</span>
                 <span class="score-bar"><span style="width:${r.radar_score}%;background:${scoreColor}"></span></span>
               </div>
             </td>
             <td><span class="verdict-pill ${verdictClass(r.verdict)}">${verdictSafe}</span></td>
-            <td class="text-center">
-              <button class="btn btn-outline btn-xs inspect-coin-btn" data-symbol="${symSafe}" type="button">📈 ดูกราฟ</button>
+            <td class="text-right">
+              <button class="inspect-link-btn inspect-coin-btn" data-symbol="${symSafe}" type="button">ดูกราฟ</button>
             </td>
           </tr>
         `;
@@ -366,28 +417,30 @@
   function renderCoinInspector(data) {
     state.inspectorData = data;
     const l = data.latest;
-    $("inspSymbolTitle").textContent = `${data.symbol}/USDT (${data.timeframe})`;
-    $("inspCoinName").textContent = `${data.name} • ${data.category}`;
-    $("inspPrice").textContent = fmtPrice(l.price);
+    const quote = data.quote_currency || (data.data_source === "bitkub" ? "THB" : "USDT");
+
+    $("inspSymbolTitle").textContent = `${data.symbol}/${quote} (${data.timeframe})`;
+    $("inspCoinName").textContent = `${data.name} · ${data.category}`;
+    $("inspPrice").textContent = fmtPrice(l.price, quote);
 
     const pctEl = $("inspChangePct");
     pctEl.textContent = fmtPct(l.change_24h_pct);
-    pctEl.className = "pct-pill " + (l.change_24h_pct >= 0 ? "pct-up" : "pct-dn");
+    pctEl.className = "pct-pill num " + (l.change_24h_pct >= 0 ? "pct-up" : "pct-dn");
 
     const vEl = $("inspVerdictPill");
-    vEl.textContent = `${l.verdict} — ${l.verdict_th}`;
+    vEl.textContent = `${l.verdict} · ${l.verdict_th}`;
     vEl.className = "verdict-pill " + verdictClass(l.verdict);
 
     $("inspScoreVal").textContent = `${l.radar_score.toFixed(1)} / 100`;
     $("inspCdcZone").innerHTML = `<span class="zone-pill zone-${escapeHtml(l.cdc_zone)}">${escapeHtml(l.cdc_zone)}</span> ${escapeHtml(l.cdc_zone_th)}`;
-    $("inspEma200").textContent = l.above_ema200 ? `เหนือ EMA200 (${fmtPrice(l.ema200)}) ✅` : `ใต้ EMA200 (${fmtPrice(l.ema200)}) ⚠️`;
+    $("inspEma200").textContent = `${l.above_ema200 ? "เหนือ" : "ใต้"} (${fmtPrice(l.ema200, quote)})`;
     $("inspRsi").textContent = `${l.rsi.toFixed(1)} (${l.rsi_status})`;
-    $("inspDiv").textContent = l.rsi_divergence === "NONE" ? "ไม่มี Divergence" : l.rsi_divergence_th;
-    $("inspVolRatio").textContent = `${l.volume_ratio.toFixed(2)}x SMA20 ${l.volume_spike ? "⚡ BREAKOUT" : ""}`;
+    $("inspDiv").textContent = l.rsi_divergence === "NONE" ? "ไม่มี" : l.rsi_divergence_th;
+    $("inspVolRatio").textContent = `${l.volume_ratio.toFixed(2)}x SMA20${l.volume_spike ? " (Spike)" : ""}`;
 
-    const tags = l.triggers && l.triggers.length ? l.triggers : ["รอสัญญาณยืนยันเพิ่มเติม"];
-    $("inspTriggerTags").innerHTML = tags.map((t) => `<span class="trigger-tag">✓ ${escapeHtml(t)}</span>`).join("");
-    $("inspChartHeading").textContent = `${data.symbol}/USDT [${data.timeframe}] — CDC Action Zone V3 + EMA 12/26/200 + RSI & Volume`;
+    const tags = l.triggers && l.triggers.length ? l.triggers : ["รอสัญญาณยืนยัน"];
+    $("inspTriggerTags").innerHTML = tags.map((t) => `<span class="trigger-tag">${escapeHtml(t)}</span>`).join("");
+    $("inspChartHeading").textContent = `${data.symbol}/${quote} [${data.timeframe}] — CDC V3 · EMA 12 / 26 / 200 · RSI & Volume`;
 
     renderInspectorChart(data);
   }
@@ -410,24 +463,23 @@
     if (!ch) return;
     const compact = isCompactViewport();
     const c = data.chart;
-    const labels = c.timestamps.map((t) => t.slice(5)); // MM-DD HH:MM
+    const quote = data.quote_currency || (data.data_source === "bitkub" ? "THB" : "USDT");
+    const labels = c.timestamps.map((t) => t.slice(5));
     const volThr = Number(state.settings?.volume_spike_threshold ?? 1.8);
     const rsiOver = Number(state.settings?.rsi_overbought ?? 70);
     const rsiUnder = Number(state.settings?.rsi_oversold ?? 30);
 
-    // Map markArea from contiguous CDC GREEN / RED zones
     const markAreaData = (c.zone_areas || []).map((a) => [
       {
         xAxis: a.start_time.slice(5),
         itemStyle: {
-          color: a.zone === "GREEN" ? "rgba(16, 185, 129, 0.09)" : "rgba(239, 68, 68, 0.08)",
+          color: a.zone === "GREEN" ? "rgba(4, 120, 87, 0.055)" : "rgba(185, 28, 28, 0.045)",
         },
       },
       { xAxis: a.end_time.slice(5) },
     ]);
 
-    // De-collide nearby BUY/SELL badges so pills never overlap visually
-    const gap = compact ? 12 : 6;
+    const gap = compact ? 14 : 8;
     const buyList = thinMarkers(c.buy_markers, gap);
     const sellList = thinMarkers(c.sell_markers, gap);
 
@@ -435,77 +487,84 @@
       ...buyList.map((m) => ({
         name: "BUY",
         coord: [m.time.slice(5), m.price],
-        value: "BUY",
+        value: "B",
         symbol: "roundRect",
-        symbolSize: compact ? [34, 18] : [40, 20],
-        symbolOffset: [0, -16],
-        itemStyle: { color: "#10B981", borderColor: "#FFFFFF", borderWidth: 1.5, shadowBlur: 6, shadowColor: "rgba(16,185,129,0.35)" },
-        label: { color: "#FFFFFF", fontSize: compact ? 9.5 : 10.5, fontWeight: 800, fontFamily: FONT_FAMILY },
+        symbolSize: compact ? [18, 16] : [22, 17],
+        symbolOffset: [0, -13],
+        itemStyle: { color: "#ECFDF5", borderColor: "#047857", borderWidth: 1.2 },
+        label: { color: "#047857", fontSize: 9.5, fontWeight: 700, fontFamily: FONT_FAMILY },
       })),
       ...sellList.map((m) => ({
         name: "SELL",
         coord: [m.time.slice(5), m.price],
-        value: "SELL",
+        value: "S",
         symbol: "roundRect",
-        symbolSize: compact ? [36, 18] : [42, 20],
-        symbolOffset: [0, 16],
-        itemStyle: { color: "#EF4444", borderColor: "#FFFFFF", borderWidth: 1.5, shadowBlur: 6, shadowColor: "rgba(239,68,68,0.35)" },
-        label: { color: "#FFFFFF", fontSize: compact ? 9.5 : 10.5, fontWeight: 800, fontFamily: FONT_FAMILY },
+        symbolSize: compact ? [18, 16] : [22, 17],
+        symbolOffset: [0, 13],
+        itemStyle: { color: "#FEF2F2", borderColor: "#B91C1C", borderWidth: 1.2 },
+        label: { color: "#B91C1C", fontSize: 9.5, fontWeight: 700, fontFamily: FONT_FAMILY },
       })),
     ];
 
     const volData = c.volume.map((v, i) => ({
       value: v,
       itemStyle: {
-        color: c.volume_ratio[i] >= volThr ? "#10B981" : "#93C5FD",
+        color: c.volume_ratio[i] >= volThr ? PALETTE.bull : PALETTE.volNormal,
       },
     }));
 
-    const gLeft = compact ? 52 : 68;
-    const gRight = compact ? 16 : 26;
+    const gLeft = compact ? 54 : 70;
+    const gRight = compact ? 12 : 22;
 
     ch.setOption(
       {
-        animationDuration: 350,
-        textStyle: { fontFamily: FONT_FAMILY, color: "#475569" },
+        animationDuration: 280,
+        textStyle: { fontFamily: FONT_FAMILY, color: PALETTE.textSecondary },
         tooltip: {
           trigger: "axis",
-          axisPointer: { type: "cross" },
+          axisPointer: { type: "cross", lineStyle: { color: "#CBD5E1" }, crossStyle: { color: "#CBD5E1" } },
           confine: true,
           backgroundColor: "#FFFFFF",
-          borderColor: "#E2E8F0",
-          textStyle: { fontFamily: FONT_FAMILY, color: "#0F172A", fontSize: 12 },
+          borderColor: PALETTE.axisLine,
+          borderWidth: 1,
+          textStyle: { fontFamily: FONT_FAMILY, color: PALETTE.textPrimary, fontSize: 12 },
+          valueFormatter: (val) => (typeof val === "number" ? val.toLocaleString("en-US", { maximumFractionDigits: 4 }) : val),
         },
         axisPointer: { link: [{ xAxisIndex: "all" }] },
         grid: [
-          { left: gLeft, right: gRight, top: 22, height: "52%" },
+          { left: gLeft, right: gRight, top: 18, height: "53%" },
           { left: gLeft, right: gRight, top: "62%", height: "16%" },
           { left: gLeft, right: gRight, top: "82%", height: "12%" },
         ],
         xAxis: [
-          { type: "category", data: labels, gridIndex: 0, axisLabel: { show: false }, axisLine: { lineStyle: { color: "#CBD5E1" } } },
-          { type: "category", data: labels, gridIndex: 1, axisLabel: { show: false }, axisLine: { lineStyle: { color: "#CBD5E1" } } },
-          { type: "category", data: labels, gridIndex: 2, axisLabel: { fontSize: compact ? 9.5 : 11, color: "#64748B", hideOverlap: true }, axisLine: { lineStyle: { color: "#CBD5E1" } } },
+          { type: "category", data: labels, gridIndex: 0, axisLabel: { show: false }, axisLine: { lineStyle: { color: PALETTE.axisLine } }, axisTick: { show: false } },
+          { type: "category", data: labels, gridIndex: 1, axisLabel: { show: false }, axisLine: { lineStyle: { color: PALETTE.axisLine } }, axisTick: { show: false } },
+          { type: "category", data: labels, gridIndex: 2, axisLabel: { fontSize: compact ? 9.5 : 11, color: PALETTE.textSecondary, hideOverlap: true }, axisLine: { lineStyle: { color: PALETTE.axisLine } } },
         ],
         yAxis: [
-          { scale: true, gridIndex: 0, splitLine: { lineStyle: { color: "#F1F5F9" } }, axisLabel: { fontSize: compact ? 10 : 11, color: "#64748B" } },
+          {
+            scale: true,
+            gridIndex: 0,
+            splitLine: { lineStyle: { color: PALETTE.gridLine } },
+            axisLabel: { fontSize: compact ? 10 : 11, color: PALETTE.textSecondary, formatter: (v) => fmtAxisPrice(v, quote, compact) },
+          },
           {
             name: "RSI",
             nameLocation: "middle",
             nameGap: compact ? 30 : 38,
-            nameTextStyle: { fontSize: 10, fontWeight: 700, color: "#64748B" },
+            nameTextStyle: { fontSize: 10, fontWeight: 600, color: PALETTE.textMuted },
             min: 0,
             max: 100,
             interval: 35,
             gridIndex: 1,
-            splitLine: { lineStyle: { color: "#F1F5F9" } },
-            axisLabel: { fontSize: 10, color: "#64748B" },
+            splitLine: { lineStyle: { color: PALETTE.gridLine } },
+            axisLabel: { fontSize: 10, color: PALETTE.textSecondary },
           },
           {
             name: "Vol",
             nameLocation: "middle",
             nameGap: compact ? 30 : 38,
-            nameTextStyle: { fontSize: 10, fontWeight: 700, color: "#64748B" },
+            nameTextStyle: { fontSize: 10, fontWeight: 600, color: PALETTE.textMuted },
             scale: true,
             gridIndex: 2,
             splitNumber: 2,
@@ -521,7 +580,7 @@
             yAxisIndex: 0,
             data: c.close,
             showSymbol: false,
-            lineStyle: { width: 2.2, color: "#2563EB" },
+            lineStyle: { width: 1.9, color: PALETTE.cobalt },
             markArea: { silent: true, data: markAreaData },
             markPoint: { data: markPoints },
           },
@@ -532,7 +591,7 @@
             yAxisIndex: 0,
             data: c.ema12,
             showSymbol: false,
-            lineStyle: { width: 1.5, color: "#10B981" },
+            lineStyle: { width: 1.3, color: PALETTE.bull },
           },
           {
             name: "EMA 26",
@@ -541,7 +600,7 @@
             yAxisIndex: 0,
             data: c.ema26,
             showSymbol: false,
-            lineStyle: { width: 1.5, color: "#EF4444" },
+            lineStyle: { width: 1.3, color: PALETTE.bear },
           },
           {
             name: "EMA 200",
@@ -550,7 +609,7 @@
             yAxisIndex: 0,
             data: c.ema200,
             showSymbol: false,
-            lineStyle: { width: 1.8, type: "dashed", color: "#0B3954" },
+            lineStyle: { width: 1.4, type: "dashed", color: "#334155" },
           },
           {
             name: "RSI (14)",
@@ -559,15 +618,15 @@
             yAxisIndex: 1,
             data: c.rsi,
             showSymbol: false,
-            lineStyle: { width: 1.8, color: "#2563EB" },
+            lineStyle: { width: 1.5, color: PALETTE.cobalt },
             markLine: {
               silent: true,
               symbol: "none",
               lineStyle: { type: "dashed", width: 1 },
-              label: { show: !compact, fontSize: 10 },
+              label: { show: !compact, fontSize: 10, color: PALETTE.textMuted },
               data: [
-                { yAxis: rsiOver, lineStyle: { color: "#EF4444" } },
-                { yAxis: rsiUnder, lineStyle: { color: "#10B981" } },
+                { yAxis: rsiOver, lineStyle: { color: "#FCA5A5" } },
+                { yAxis: rsiUnder, lineStyle: { color: "#6EE7B7" } },
               ],
             },
           },
@@ -577,7 +636,7 @@
             xAxisIndex: 2,
             yAxisIndex: 2,
             data: volData,
-            barMaxWidth: 8,
+            barMaxWidth: 7,
           },
         ],
       },
@@ -590,12 +649,19 @@
   async function loadBacktest() {
     const sym = $("btSymbolSelect")?.value || state.btSymbol || "BTC";
     state.btSymbol = sym;
+    const btn = $("runBacktestBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "กำลังคำนวณ...";
+    }
     const payload = {
       symbol: sym,
       use_ema200_filter: $("btEma200Toggle")?.checked ?? true,
       use_volume_filter: $("btVolToggle")?.checked ?? true,
       use_rsi_filter: $("btRsiToggle")?.checked ?? true,
       volume_spike_threshold: parseFloat($("btVolThreshold")?.value || "1.8"),
+      rsi_oversold: Number(state.settings?.rsi_oversold ?? 30),
+      rsi_overbought: Number(state.settings?.rsi_overbought ?? 70),
     };
     const reqId = ++state.reqSeq.backtest;
     try {
@@ -610,6 +676,11 @@
     } catch (err) {
       if (reqId !== state.reqSeq.backtest) return;
       showToast("รัน Backtest ไม่สำเร็จ: " + err.message);
+    } finally {
+      if (btn && reqId === state.reqSeq.backtest) {
+        btn.disabled = false;
+        btn.textContent = "รัน Backtest";
+      }
     }
   }
 
@@ -619,19 +690,21 @@
     container.innerHTML = (data.strategies || [])
       .map((s) => {
         const isWinner = s.key === "radar_pro";
-        const retColor = s.net_return_pct >= 0 ? "#059669" : "#DC2626";
+        const retColor = s.net_return_pct >= 0 ? PALETTE.bull : PALETTE.bear;
         return `
-          <div class="bento-card strat-card ${isWinner ? "winner" : ""}">
-            ${isWinner ? `<div class="winner-ribbon">🏆 RECOMMENDED • RADAR PRO</div>` : ""}
-            <div class="strat-name">${s.name}</div>
-            <div class="strat-sub">${s.name_th}</div>
+          <div class="card strat-card ${isWinner ? "winner" : ""}">
+            <div class="strat-head">
+              <div class="strat-name">${escapeHtml(s.name)}</div>
+              ${isWinner ? `<span class="strat-tag">แนะนำ</span>` : ""}
+            </div>
+            <div class="strat-sub">${escapeHtml(s.name_th)}</div>
             <div class="strat-ret" style="color:${retColor}">${fmtPct(s.net_return_pct)}</div>
             <div class="strat-metrics">
               <div><span>Win Rate</span><strong>${s.win_rate_pct}%</strong></div>
-              <div><span>Profit Factor</span><strong>${s.profit_factor}</strong></div>
+              <div><span>PF</span><strong>${s.profit_factor}</strong></div>
               <div><span>Sharpe</span><strong>${s.sharpe_ratio}</strong></div>
               <div><span>Max DD</span><strong>-${s.max_drawdown_pct}%</strong></div>
-              <div><span>จำนวนไม้</span><strong>${s.total_trades}</strong></div>
+              <div><span>ไม้เทรด</span><strong>${s.total_trades}</strong></div>
               <div><span>กรองหลอก</span><strong>${s.false_avoided_pct}%</strong></div>
             </div>
           </div>
@@ -650,29 +723,40 @@
       const eq = charts.equity_curve;
       eqCh.setOption(
         {
-          animationDuration: 400,
-          textStyle: { fontFamily: FONT_FAMILY, color: "#475569" },
-          color: ["#10B981", "#38BDF8", "#F59E0B", "#94A3B8"],
-          tooltip: { trigger: "axis", confine: true, backgroundColor: "#FFFFFF", borderColor: "#E2E8F0" },
+          animationDuration: 300,
+          textStyle: { fontFamily: FONT_FAMILY, color: PALETTE.textSecondary },
+          color: [PALETTE.bull, PALETTE.cobalt, PALETTE.warn, PALETTE.slateLight],
+          tooltip: {
+            trigger: "axis",
+            confine: true,
+            backgroundColor: "#FFFFFF",
+            borderColor: PALETTE.axisLine,
+            valueFormatter: (v) => "$" + Number(v || 0).toLocaleString("en-US", { maximumFractionDigits: 0 }),
+          },
           legend: {
             bottom: 2,
             itemGap: compact ? 8 : 14,
-            itemWidth: compact ? 14 : 20,
-            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 12 },
+            itemWidth: compact ? 14 : 18,
+            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 11.5, color: PALETTE.textSecondary },
           },
-          grid: { left: compact ? 54 : 64, right: compact ? 12 : 20, top: 18, bottom: compact ? 76 : 54 },
-          xAxis: { type: "category", data: eq.dates, axisLabel: { fontSize: compact ? 10 : 11, color: "#64748B", hideOverlap: true } },
+          grid: { left: compact ? 52 : 62, right: compact ? 12 : 18, top: 14, bottom: compact ? 70 : 48 },
+          xAxis: {
+            type: "category",
+            data: eq.dates,
+            axisLine: { lineStyle: { color: PALETTE.axisLine } },
+            axisLabel: { fontSize: compact ? 10 : 11, color: PALETTE.textSecondary, hideOverlap: true },
+          },
           yAxis: {
             type: "value",
             scale: true,
-            axisLabel: { fontSize: compact ? 10 : 11, color: "#64748B", formatter: (v) => "$" + v.toLocaleString() },
-            splitLine: { lineStyle: { color: "#F1F5F9" } },
+            axisLabel: { fontSize: compact ? 10 : 11, color: PALETTE.textSecondary, formatter: (v) => "$" + v.toLocaleString() },
+            splitLine: { lineStyle: { color: PALETTE.gridLine } },
           },
           series: [
-            { name: "Radar Pro", type: "line", data: eq.radar_pro, showSymbol: false, lineStyle: { width: 3, color: "#10B981" } },
-            { name: "CDC Only", type: "line", data: eq.cdc_only, showSymbol: false, lineStyle: { width: 2, color: "#38BDF8" } },
-            { name: "RSI 30/70", type: "line", data: eq.rsi_reversion, showSymbol: false, lineStyle: { width: 2, color: "#F59E0B" } },
-            { name: "Raw EMA 12/26", type: "line", data: eq.raw_ema, showSymbol: false, lineStyle: { width: 1.8, type: "dashed", color: "#94A3B8" } },
+            { name: "Radar Pro", type: "line", data: eq.radar_pro, showSymbol: false, lineStyle: { width: 2.4, color: PALETTE.bull } },
+            { name: "CDC Only", type: "line", data: eq.cdc_only, showSymbol: false, lineStyle: { width: 1.6, color: PALETTE.cobalt } },
+            { name: "RSI 30/70", type: "line", data: eq.rsi_reversion, showSymbol: false, lineStyle: { width: 1.6, color: PALETTE.warn } },
+            { name: "Raw EMA", type: "line", data: eq.raw_ema, showSymbol: false, lineStyle: { width: 1.4, type: "dashed", color: PALETTE.slateLight } },
           ],
         },
         true
@@ -685,64 +769,78 @@
       const b = charts.bar_benchmark;
       barCh.setOption(
         {
-          animationDuration: 400,
-          textStyle: { fontFamily: FONT_FAMILY, color: "#475569" },
-          color: ["#2563EB", "#10B981", "#F59E0B"],
-          tooltip: { trigger: "axis", confine: true, axisPointer: { type: "shadow" }, backgroundColor: "#FFFFFF", borderColor: "#E2E8F0" },
+          animationDuration: 300,
+          textStyle: { fontFamily: FONT_FAMILY, color: PALETTE.textSecondary },
+          color: [PALETTE.cobalt, PALETTE.bull, "#64748B"],
+          tooltip: {
+            trigger: "axis",
+            confine: true,
+            axisPointer: { type: "shadow" },
+            backgroundColor: "#FFFFFF",
+            borderColor: PALETTE.axisLine,
+            valueFormatter: (v) => `${Number(v || 0).toFixed(1)}%`,
+          },
           legend: {
             bottom: 2,
             itemGap: compact ? 8 : 14,
-            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 12 },
+            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 11.5, color: PALETTE.textSecondary },
           },
-          grid: { left: compact ? 42 : 48, right: compact ? 10 : 18, top: 20, bottom: compact ? 74 : 56 },
+          grid: { left: compact ? 40 : 46, right: compact ? 10 : 16, top: 14, bottom: compact ? 68 : 48 },
           xAxis: {
             type: "category",
             data: ["Raw EMA", "CDC Only", "RSI 30/70", "Radar Pro"],
-            axisLabel: { fontSize: compact ? 10.5 : 12, fontWeight: 700, color: "#0B3954", interval: 0 },
+            axisLine: { lineStyle: { color: PALETTE.axisLine } },
+            axisLabel: { fontSize: compact ? 10.5 : 11.5, fontWeight: 600, color: PALETTE.textPrimary, interval: 0 },
           },
           yAxis: {
             type: "value",
-            axisLabel: { fontSize: compact ? 10 : 11, color: "#64748B", formatter: "{value}%" },
-            splitLine: { lineStyle: { color: "#F1F5F9" } },
+            axisLabel: { fontSize: compact ? 10 : 11, color: PALETTE.textSecondary, formatter: "{value}%" },
+            splitLine: { lineStyle: { color: PALETTE.gridLine } },
           },
           series: [
-            { name: "Win Rate (%)", type: "bar", data: b.win_rate_pct, barMaxWidth: compact ? 14 : 22, itemStyle: { borderRadius: [6, 6, 0, 0] } },
-            { name: "กรองสัญญาณหลอก (%)", type: "bar", data: b.false_avoided_pct, barMaxWidth: compact ? 14 : 22, itemStyle: { borderRadius: [6, 6, 0, 0] } },
-            { name: "ผลตอบแทนสุทธิ (%)", type: "bar", data: b.net_return_pct, barMaxWidth: compact ? 14 : 22, itemStyle: { borderRadius: [6, 6, 0, 0] } },
+            { name: "Win Rate", type: "bar", data: b.win_rate_pct, barMaxWidth: compact ? 13 : 20, itemStyle: { borderRadius: [3, 3, 0, 0] } },
+            { name: "กรองหลอก", type: "bar", data: b.false_avoided_pct, barMaxWidth: compact ? 13 : 20, itemStyle: { borderRadius: [3, 3, 0, 0] } },
+            { name: "Return สุทธิ", type: "bar", data: b.net_return_pct, barMaxWidth: compact ? 13 : 20, itemStyle: { borderRadius: [3, 3, 0, 0] } },
           ],
         },
         true
       );
     }
 
-    // 3. Signal Quality Attribution Donut (Clean legend clearance on all 3 viewports!)
+    // 3. Signal Quality Attribution Donut
     const donutCh = getOrInitChart("btDonutChart");
     if (donutCh) {
       const dData = charts.donut_attribution || [];
       donutCh.setOption(
         {
-          animationDuration: 400,
-          textStyle: { fontFamily: FONT_FAMILY, color: "#475569" },
+          animationDuration: 300,
+          textStyle: { fontFamily: FONT_FAMILY, color: PALETTE.textSecondary },
           color: dData.map((x) => x.color),
-          tooltip: { trigger: "item", confine: true, formatter: "{b}: <b>{c}</b> ({d}%)", backgroundColor: "#FFFFFF", borderColor: "#E2E8F0" },
+          tooltip: { trigger: "item", confine: true, formatter: "{b}: <b>{c}</b> ({d}%)", backgroundColor: "#FFFFFF", borderColor: PALETTE.axisLine },
           legend: {
             bottom: 2,
             icon: "circle",
-            itemWidth: 9,
-            itemHeight: 9,
+            itemWidth: 8,
+            itemHeight: 8,
             itemGap: compact ? 6 : 12,
-            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 12 },
+            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 11.5, color: PALETTE.textSecondary },
           },
           series: [
             {
               name: "Signal Quality",
               type: "pie",
-              radius: compact ? ["35%", "55%"] : ["44%", "68%"],
-              center: ["50%", compact ? "34%" : "41%"],
+              radius: compact ? ["38%", "58%"] : ["46%", "68%"],
+              center: ["50%", compact ? "38%" : "42%"],
               avoidLabelOverlap: true,
-              itemStyle: { borderRadius: 8, borderColor: "#FFFFFF", borderWidth: 3 },
-              label: { show: true, formatter: "{d}%", fontSize: compact ? 11 : 12, fontWeight: 700, color: "#0B3954" },
-              labelLine: { length: compact ? 8 : 12, length2: compact ? 6 : 10 },
+              itemStyle: { borderRadius: 4, borderColor: "#FFFFFF", borderWidth: 2 },
+              label: {
+                show: true,
+                formatter: (p) => (p.value > 0 ? `${p.percent}%` : ""),
+                fontSize: compact ? 10.5 : 11.5,
+                fontWeight: 600,
+                color: PALETTE.textPrimary,
+              },
+              labelLine: { length: compact ? 7 : 10, length2: compact ? 5 : 8 },
               data: dData.map((x) => ({ name: x.name, value: x.value })),
             },
           ],
@@ -751,34 +849,40 @@
       );
     }
 
-    // 4. Active Signal Trigger Rule Pie (Zero label clip on mobile!)
+    // 4. Active Signal Trigger Rule Pie
     const pieCh = getOrInitChart("btPieChart");
     if (pieCh) {
       const pData = charts.pie_triggers || [];
       pieCh.setOption(
         {
-          animationDuration: 400,
-          textStyle: { fontFamily: FONT_FAMILY, color: "#475569" },
+          animationDuration: 300,
+          textStyle: { fontFamily: FONT_FAMILY, color: PALETTE.textSecondary },
           color: pData.map((x) => x.color),
-          tooltip: { trigger: "item", confine: true, formatter: "{b}: <b>{c}</b> สัญญาณ ({d}%)", backgroundColor: "#FFFFFF", borderColor: "#E2E8F0" },
+          tooltip: { trigger: "item", confine: true, formatter: "{b}: <b>{c}</b> ({d}%)", backgroundColor: "#FFFFFF", borderColor: PALETTE.axisLine },
           legend: {
             bottom: 2,
             icon: "circle",
-            itemWidth: 9,
-            itemHeight: 9,
+            itemWidth: 8,
+            itemHeight: 8,
             itemGap: compact ? 6 : 12,
-            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 12 },
+            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 11.5, color: PALETTE.textSecondary },
           },
           series: [
             {
               name: "Trigger Rule",
               type: "pie",
               radius: compact ? "52%" : "64%",
-              center: ["50%", compact ? "35%" : "41%"],
+              center: ["50%", compact ? "37%" : "42%"],
               avoidLabelOverlap: true,
-              itemStyle: { borderRadius: 6, borderColor: "#FFFFFF", borderWidth: 2 },
-              label: { show: true, formatter: "{d}%", fontSize: compact ? 11 : 12, fontWeight: 700, color: "#0B3954" },
-              labelLine: { length: compact ? 8 : 12, length2: compact ? 6 : 10 },
+              itemStyle: { borderRadius: 4, borderColor: "#FFFFFF", borderWidth: 2 },
+              label: {
+                show: true,
+                formatter: (p) => (p.value > 0 ? `${p.percent}%` : ""),
+                fontSize: compact ? 10.5 : 11.5,
+                fontWeight: 600,
+                color: PALETTE.textPrimary,
+              },
+              labelLine: { length: compact ? 7 : 10, length2: compact ? 5 : 8 },
               data: pData.map((x) => ({ name: x.name, value: x.value })),
             },
           ],
@@ -792,34 +896,36 @@
     if (hmCh) {
       const hm = charts.heatmap_th_time;
       const bw = hm.best_window || {};
-      $("btBestWindowPill").textContent = `ช่วงเวลาทองคำ: วัน${bw.day_th || "พ."} เวลา ${String(bw.hour ?? 21).padStart(2, "0")}:00 น. (Win-Rate ${bw.win_rate ?? 0}%)`;
+      $("btBestWindowPill").textContent = `ช่วงเด่น: วัน${bw.day_th || "พ."} ${String(bw.hour ?? 21).padStart(2, "0")}:00 น. (${bw.win_rate ?? 0}%)`;
 
       hmCh.setOption(
         {
-          animationDuration: 350,
-          textStyle: { fontFamily: FONT_FAMILY, color: "#475569" },
+          animationDuration: 280,
+          textStyle: { fontFamily: FONT_FAMILY, color: PALETTE.textSecondary },
           tooltip: {
             position: "top",
             confine: true,
             backgroundColor: "#FFFFFF",
-            borderColor: "#E2E8F0",
+            borderColor: PALETTE.axisLine,
             formatter: (p) => {
               const [hrIdx, dayIdx, wr, cnt] = p.value;
-              return `<b>วัน${hm.days_th[dayIdx]} ${hm.hours[hrIdx]} น. (ICT)</b><br/>Breakout Win-Rate: <b>${wr}%</b><br/>จำนวนสัญญาณ: ${cnt} ครั้ง`;
+              return `<b>วัน${hm.days_th[dayIdx]} ${hm.hours[hrIdx]} น. (ICT)</b><br/>Win-Rate: <b>${wr}%</b> · สัญญาณ: ${cnt}`;
             },
           },
-          grid: { left: compact ? 34 : 46, right: compact ? 10 : 20, top: 14, bottom: compact ? 58 : 54 },
+          grid: { left: compact ? 32 : 42, right: compact ? 8 : 16, top: 10, bottom: compact ? 54 : 48 },
           xAxis: {
             type: "category",
             data: hm.hours,
-            splitArea: { show: true },
-            axisLabel: { fontSize: compact ? 9.5 : 11, color: "#64748B", interval: compact ? 3 : 0 },
+            splitArea: { show: false },
+            axisLine: { lineStyle: { color: PALETTE.axisLine } },
+            axisLabel: { fontSize: compact ? 9.5 : 10.5, color: PALETTE.textSecondary, interval: compact ? 3 : 0 },
           },
           yAxis: {
             type: "category",
             data: hm.days_th,
-            splitArea: { show: true },
-            axisLabel: { fontSize: compact ? 11 : 12, fontWeight: 700, color: "#0B3954" },
+            splitArea: { show: false },
+            axisLine: { lineStyle: { color: PALETTE.axisLine } },
+            axisLabel: { fontSize: compact ? 10.5 : 11.5, fontWeight: 600, color: PALETTE.textPrimary },
           },
           visualMap: {
             dimension: 2,
@@ -829,20 +935,20 @@
             orient: "horizontal",
             left: "center",
             bottom: 4,
-            itemWidth: compact ? 12 : 16,
+            itemWidth: compact ? 10 : 12,
             itemHeight: compact ? 80 : 120,
             inRange: {
-              color: ["#F1F5F9", "#DBEAFE", "#93C5FD", "#38BDF8", "#10B981", "#059669"],
+              color: ["#F8FAFC", "#E2E8F0", "#CBD5E1", "#93C5FD", "#3B82F6", "#047857"],
             },
-            text: ["Win-Rate สูง", "ต่ำ"],
-            textStyle: { fontSize: compact ? 10 : 11, color: "#64748B", fontFamily: FONT_FAMILY },
+            text: ["สูง", "ต่ำ"],
+            textStyle: { fontSize: compact ? 10 : 11, color: PALETTE.textSecondary, fontFamily: FONT_FAMILY },
           },
           series: [
             {
               name: "Win-Rate %",
               type: "heatmap",
               data: hm.cells,
-              itemStyle: { borderColor: "#FFFFFF", borderWidth: compact ? 1 : 2, borderRadius: compact ? 2 : 4 },
+              itemStyle: { borderColor: "#FFFFFF", borderWidth: 1.5, borderRadius: 2 },
             },
           ],
         },
@@ -865,37 +971,44 @@
     try {
       const data = await apiJson(`/api/alerts?${qs.toString()}`);
       if (reqId !== state.reqSeq.alerts) return;
-      $("alertCountLabel").textContent = `พบ ${data.count} รายการ`;
+      $("alertCountLabel").textContent = `${data.count} รายการ`;
       const tbody = $("alertsTableBody");
       if (!data.alerts.length) {
-        tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">ยังไม่มีประวัติแจ้งเตือนที่ตรงกับตัวกรอง</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">ไม่พบประวัติแจ้งเตือน</td></tr>`;
         return;
       }
       tbody.innerHTML = data.alerts
         .map(
           (a) => `
           <tr>
-            <td class="mono-num" style="font-size:12px;color:#475569">${escapeHtml(String(a.created_at).replace("T", " ").slice(0, 19))}</td>
+            <td class="num" style="font-size:12px;color:#6B7280">${escapeHtml(String(a.created_at).replace("T", " ").slice(0, 19))}</td>
             <td><strong>${escapeHtml(a.symbol)}</strong></td>
             <td>${escapeHtml(a.timeframe)}</td>
             <td><span class="verdict-pill ${verdictClass(a.signal_type)}">${escapeHtml(a.signal_type)}</span></td>
             <td><span class="zone-pill zone-${escapeHtml(a.cdc_zone)}">${escapeHtml(a.cdc_zone)}</span></td>
-            <td class="text-right mono-num">${fmtPrice(a.price)}</td>
-            <td class="text-right mono-num">${Number(a.rsi).toFixed(1)}</td>
-            <td class="text-right mono-num">${Number(a.volume_ratio).toFixed(2)}x</td>
-            <td class="text-right mono-num"><strong>${Number(a.radar_score).toFixed(1)}</strong></td>
-            <td><span class="source-pill">${escapeHtml(a.channels)}</span> <small class="muted-note">${escapeHtml(a.delivery_status)}</small></td>
-            <td style="white-space:normal;min-width:260px;font-size:12px;color:#334155">${escapeHtml(a.message)}</td>
+            <td class="text-right num">${fmtPrice(a.price)}</td>
+            <td class="text-right num">${Number(a.rsi).toFixed(1)}</td>
+            <td class="text-right num">${Number(a.volume_ratio).toFixed(2)}x</td>
+            <td class="text-right num"><strong>${Number(a.radar_score).toFixed(1)}</strong></td>
+            <td><span class="meta-tag">${escapeHtml(a.channels)}</span> <small class="muted-note">${escapeHtml(a.delivery_status)}</small></td>
+            <td style="white-space:normal;min-width:240px;font-size:12px;color:#374151">${escapeHtml(a.message)}</td>
           </tr>
         `
         )
         .join("");
     } catch (err) {
+      if (reqId !== state.reqSeq.alerts) return;
       showToast("โหลดประวัติแจ้งเตือนไม่สำเร็จ: " + err.message);
     }
   }
 
   // ---- Tab 5: Settings & Watchlist ----
+  function syncSavedSecretBadges(cfg) {
+    if ($("tgSavedTag")) $("tgSavedTag").hidden = !cfg?.has_telegram_bot_token;
+    if ($("discordSavedTag")) $("discordSavedTag").hidden = !cfg?.has_discord_webhook_url;
+    if ($("webhookSavedTag")) $("webhookSavedTag").hidden = !cfg?.has_generic_webhook_url;
+  }
+
   async function loadSettingsAndWatchlist() {
     try {
       const [cfg, wl] = await Promise.all([apiJson("/api/settings"), apiJson("/api/watchlist")]);
@@ -932,6 +1045,7 @@
       $("setWebhookEnabled").checked = Boolean(cfg.webhook_enabled);
       $("setWebhookUrl").value = cfg.generic_webhook_url || "";
 
+      syncSavedSecretBadges(cfg);
       syncDynamicThresholdLabels();
       renderWatchlistGrid();
     } catch (err) {
@@ -945,7 +1059,7 @@
     const enabledCount = state.watchlist.filter((c) => c.enabled).length;
     $("wlCountBadge").textContent = enabledCount;
     const allBtn = $("wlSelectAllBtn");
-    if (allBtn) allBtn.textContent = `เลือกทั้งหมด (${state.watchlist.length})`;
+    if (allBtn) allBtn.textContent = `ทั้งหมด (${state.watchlist.length})`;
     grid.innerHTML = state.watchlist
       .map(
         (c) => `
@@ -983,6 +1097,8 @@
       webhook_enabled: $("setWebhookEnabled").checked,
       generic_webhook_url: $("setWebhookUrl").value.trim(),
     };
+    const btn = $("saveAllSettingsBtn");
+    if (btn) btn.disabled = true;
     try {
       const updated = await apiJson("/api/settings", { method: "PUT", body: JSON.stringify(body) });
       state.settings = updated;
@@ -990,20 +1106,25 @@
       $("setTgToken").value = updated.telegram_bot_token || "";
       $("setDiscordUrl").value = updated.discord_webhook_url || "";
       $("setWebhookUrl").value = updated.generic_webhook_url || "";
+      syncSavedSecretBadges(updated);
       syncDynamicThresholdLabels();
-      showToast("✅ บันทึกการตั้งค่าลง SQLite เรียบร้อยแล้ว!");
+      showToast("บันทึกการตั้งค่าแล้ว");
       loadScan(updated.timeframe);
     } catch (err) {
-      showToast("บันทึกการตั้งค่าไม่สำเร็จ: " + err.message);
+      showToast("บันทึกไม่สำเร็จ: " + err.message);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
   async function saveWatchlist() {
     const checked = [...document.querySelectorAll(".wl-checkbox:checked")].map((el) => el.value);
     if (!checked.length) {
-      showToast("⚠️ กรุณาเลือกเหรียญอย่างน้อย 1 เหรียญ");
+      showToast("กรุณาเลือกเหรียญอย่างน้อย 1 เหรียญ");
       return;
     }
+    const btn = $("saveWatchlistBtn");
+    if (btn) btn.disabled = true;
     try {
       const data = await apiJson("/api/watchlist", {
         method: "PUT",
@@ -1011,10 +1132,12 @@
       });
       state.watchlist = data.coins || [];
       renderWatchlistGrid();
-      showToast(`✅ บันทึก Watchlist (${data.enabled_count} เหรียญ) สำเร็จ!`);
+      showToast(`บันทึก Watchlist (${data.enabled_count} เหรียญ) แล้ว`);
       loadScan();
     } catch (err) {
       showToast("บันทึก Watchlist ไม่สำเร็จ: " + err.message);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1040,7 +1163,7 @@
           2
         );
       }
-      showToast(`🔔 ทดสอบแจ้งเตือน ${sym} สำเร็จ (${res.status}) — บันทึกลง Alert Log แล้ว!`);
+      showToast(`ทดสอบแจ้งเตือน ${sym} สำเร็จ (${res.status})`);
     } catch (err) {
       showToast("ทดสอบแจ้งเตือนไม่สำเร็จ: " + err.message);
     }
@@ -1053,30 +1176,43 @@
     const dot = $("livePulseDot");
     const lbl = $("liveStatusText");
     if (btn) {
-      btn.textContent = running ? "⏹ หยุด Auto-Scan" : "▶ เปิด Auto-Scan";
-      btn.className = running ? "btn btn-coral btn-sm" : "btn btn-emerald btn-sm";
+      btn.textContent = running ? "หยุด Auto-Scan" : "เปิด Auto-Scan";
+      btn.className = running ? "btn btn-danger-soft btn-sm" : "btn btn-outline btn-sm";
     }
-    if (dot) dot.classList.toggle("paused", !running);
+    if (dot) {
+      dot.classList.toggle("live", running);
+      dot.classList.toggle("paused", !running);
+    }
     if (lbl) lbl.textContent = running ? "Auto-Scan ทำงาน" : "พร้อมสแกน";
   }
 
   async function toggleAutoScan() {
+    const btn = $("toggleAutoScanBtn");
+    if (btn) btn.disabled = true;
     try {
       const endpoint = state.autoRunning ? "/api/scanner/stop" : "/api/scanner/start";
       const st = await apiJson(endpoint, { method: "POST" });
       updateAutoScanUi(st.auto_running);
-      showToast(st.auto_running ? "📡 เปิด Auto-Scan 24 ชม. แล้ว!" : "⏸ หยุด Auto-Scan ชั่วคราวแล้ว");
+      showToast(st.auto_running ? "เปิด Auto-Scan แล้ว" : "หยุด Auto-Scan แล้ว");
     } catch (err) {
       showToast("เปลี่ยนสถานะ Auto-Scan ไม่สำเร็จ: " + err.message);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
   function connectWebSocket() {
+    if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${proto}//${location.host}/ws/radar`;
     try {
       const ws = new WebSocket(wsUrl);
       state.ws = ws;
+      ws.onopen = () => {
+        state.wsRetryMs = 2500;
+      };
       ws.onmessage = (evt) => {
         try {
           const msg = JSON.parse(evt.data);
@@ -1085,23 +1221,28 @@
           } else if (msg.event === "scanner_status") {
             updateAutoScanUi(msg.auto_running);
           } else if (msg.event === "scan_update" && msg.scan) {
-            state.scanData = msg.scan;
-            renderScanDashboard(msg.scan);
+            // Only overwrite table if matching active timeframe so manual TF browsing isn't clobbered
+            if (msg.scan.timeframe === state.timeframe) {
+              state.scanData = msg.scan;
+              renderScanDashboard(msg.scan);
+            }
             if (msg.triggered_alerts && msg.triggered_alerts.length > 0) {
-              showToast(`🔔 พบสัญญาณใหม่ ${msg.triggered_alerts.length} รายการ!`);
+              showToast(`พบสัญญาณใหม่ ${msg.triggered_alerts.length} รายการ`);
             }
           }
         } catch (_) {}
       };
       ws.onclose = () => {
-        setTimeout(connectWebSocket, 5000);
+        state.ws = null;
+        clearTimeout(state.wsReconnectTimer);
+        state.wsReconnectTimer = setTimeout(connectWebSocket, state.wsRetryMs);
+        state.wsRetryMs = Math.min(20000, Math.round(state.wsRetryMs * 1.5));
       };
     } catch (_) {}
   }
 
   // ---- Event Wiring ----
   function wireEvents() {
-    // Tabs
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
@@ -1113,21 +1254,22 @@
       }
     });
 
-    // Quick scan & Auto-scan
     $("quickScanBtn")?.addEventListener("click", async () => {
-      const nCoins = state.scanData?.total_scanned || 24;
-      showToast(`📡 กำลังสแกนตลาด ${nCoins} คู่เหรียญ...`);
-      await loadScan(state.timeframe);
-      showToast("✅ สแกนอัปเดตล่าสุดเรียบร้อย!");
+      const btn = $("quickScanBtn");
+      if (btn) btn.disabled = true;
+      try {
+        await loadScan(state.timeframe);
+        showToast("อัปเดตข้อมูลสแกนแล้ว");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     });
     $("toggleAutoScanBtn")?.addEventListener("click", toggleAutoScan);
 
-    // Timeframe buttons
     document.querySelectorAll("#tfGroup .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => loadScan(btn.dataset.tf));
     });
 
-    // Radar filters & sort
     $("radarSearchInput")?.addEventListener("input", renderRadarTable);
     $("radarVerdictFilter")?.addEventListener("change", renderRadarTable);
     $("radarZoneFilter")?.addEventListener("change", renderRadarTable);
@@ -1140,11 +1282,11 @@
           state.sortKey = key;
           state.sortDir = key === "symbol" ? "asc" : "desc";
         }
+        syncSortHeaders();
         renderRadarTable();
       });
     });
 
-    // 1-click "ดูกราฟ" from Radar Table
     $("radarTableBody")?.addEventListener("click", (e) => {
       const btn = e.target.closest(".inspect-coin-btn");
       if (!btn) return;
@@ -1152,14 +1294,12 @@
       switchTab("inspector");
     });
 
-    // Tab 2 controls
     $("inspectorSymbolSelect")?.addEventListener("change", (e) => loadCoinInspector(e.target.value, $("inspectorTfSelect").value));
     $("inspectorTfSelect")?.addEventListener("change", (e) => loadCoinInspector($("inspectorSymbolSelect").value, e.target.value));
     $("inspectorTestAlertBtn")?.addEventListener("click", () =>
       sendTestNotification(state.selectedSymbol, $("inspectorTfSelect")?.value || state.timeframe)
     );
 
-    // Tab 3 Backtest controls
     $("btSymbolSelect")?.addEventListener("change", loadBacktest);
     $("btEma200Toggle")?.addEventListener("change", loadBacktest);
     $("btVolToggle")?.addEventListener("change", loadBacktest);
@@ -1170,12 +1310,10 @@
     $("btVolThreshold")?.addEventListener("change", loadBacktest);
     $("runBacktestBtn")?.addEventListener("click", loadBacktest);
 
-    // Tab 4 Alerts
     $("refreshAlertsBtn")?.addEventListener("click", loadAlerts);
-    $("alertSearchInput")?.addEventListener("input", loadAlerts);
+    $("alertSearchInput")?.addEventListener("input", debounce(loadAlerts, 220));
     $("alertTypeFilter")?.addEventListener("change", loadAlerts);
 
-    // Tab 5 Settings sliders & actions
     const sliderPairs = [
       ["setScanInterval", "setScanIntervalVal", (v) => `${v}s`],
       ["setRsiOversold", "setRsiOversoldVal", (v) => v],
@@ -1196,10 +1334,13 @@
 
     $("watchlistGrid")?.addEventListener("change", (e) => {
       if (!e.target.classList.contains("wl-checkbox")) return;
+      const sym = e.target.value;
+      const checked = e.target.checked;
+      const item = state.watchlist.find((c) => c.symbol === sym);
+      if (item) item.enabled = checked;
       const chip = e.target.closest(".wl-chip");
-      if (chip) chip.classList.toggle("enabled", e.target.checked);
-      const cnt = document.querySelectorAll(".wl-checkbox:checked").length;
-      $("wlCountBadge").textContent = cnt;
+      if (chip) chip.classList.toggle("enabled", checked);
+      $("wlCountBadge").textContent = state.watchlist.filter((c) => c.enabled).length;
     });
 
     $("wlSelectAllBtn")?.addEventListener("click", () => {
@@ -1211,7 +1352,6 @@
       renderWatchlistGrid();
     });
 
-    // About Modal
     $("aboutBtn")?.addEventListener("click", () => {
       $("aboutModal").hidden = false;
     });
