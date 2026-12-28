@@ -6,10 +6,11 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class BacktestRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     symbol: str = Field(default="BTC", min_length=2, max_length=20)
     use_ema200_filter: bool = True
     use_volume_filter: bool = True
@@ -26,6 +27,7 @@ class BacktestRequest(BaseModel):
 
 
 class SettingsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     timeframe: Optional[str] = None
     exchange: Optional[str] = None
     scan_interval_sec: Optional[int] = Field(default=None, ge=10, le=3600)

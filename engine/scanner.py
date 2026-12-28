@@ -9,8 +9,9 @@ table and deep single-coin ECharts inspector payloads.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from data.market_data import ALL_SYMBOLS, SUPPORTED_TIMEFRAMES, THAILAND_TZ, get_coin_spec, normalize_symbol
 from engine.indicators import analyze_ohlcv
@@ -44,41 +45,42 @@ class RadarScanner:
             force_offline=force_offline,
         )
 
-        rows: List[Dict[str, Any]] = []
-        source_counts: Dict[str, int] = {}
+        def _compute_scan_rows() -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+            computed_rows: List[Dict[str, Any]] = []
+            computed_sources: Dict[str, int] = {}
+            for sym in target_symbols:
+                candles, src = ohlcv_map[sym]
+                computed_sources[src] = computed_sources.get(src, 0) + 1
+                analysis = analyze_ohlcv(
+                    candles,
+                    rsi_oversold=rsi_oversold,
+                    rsi_overbought=rsi_overbought,
+                    volume_spike_threshold=volume_spike_threshold,
+                    timeframe=tf,
+                )
+                spec = get_coin_spec(sym)
+                latest = analysis["latest"]
 
-        for sym in target_symbols:
-            candles, src = ohlcv_map[sym]
-            source_counts[src] = source_counts.get(src, 0) + 1
-            analysis = analyze_ohlcv(
-                candles,
-                rsi_oversold=rsi_oversold,
-                rsi_overbought=rsi_overbought,
-                volume_spike_threshold=volume_spike_threshold,
-                timeframe=tf,
-            )
-            spec = get_coin_spec(sym)
-            latest = analysis["latest"]
+                # Compact sparkline (last 24 close prices) for sleek scanner table visuals
+                closes_24 = analysis["series"]["close"][-24:]
+                quote_currency = "THB" if src == "bitkub" else "USDT"
 
-            # Compact sparkline (last 24 close prices) for sleek scanner table visuals
-            closes_24 = analysis["series"]["close"][-24:]
-            quote_currency = "THB" if src == "bitkub" else "USDT"
+                computed_rows.append(
+                    {
+                        "symbol": sym,
+                        "name": spec.name,
+                        "category": spec.category,
+                        "timeframe": tf,
+                        "data_source": src,
+                        "quote_currency": quote_currency,
+                        "sparkline": closes_24,
+                        **latest,
+                    }
+                )
+            computed_rows.sort(key=lambda r: (r["radar_score"], r["volume_ratio"]), reverse=True)
+            return computed_rows, computed_sources
 
-            rows.append(
-                {
-                    "symbol": sym,
-                    "name": spec.name,
-                    "category": spec.category,
-                    "timeframe": tf,
-                    "data_source": src,
-                    "quote_currency": quote_currency,
-                    "sparkline": closes_24,
-                    **latest,
-                }
-            )
-
-        # Default sort: highest Radar Score first
-        rows.sort(key=lambda r: (r["radar_score"], r["volume_ratio"]), reverse=True)
+        rows, source_counts = await asyncio.to_thread(_compute_scan_rows)
 
         zone_counts = {z: 0 for z in ("GREEN", "BLUE", "AQUA", "YELLOW", "ORANGE", "RED")}
         for r in rows:
@@ -139,7 +141,8 @@ class RadarScanner:
             exchange=exchange,
             force_offline=force_offline,
         )
-        analysis = analyze_ohlcv(
+        analysis = await asyncio.to_thread(
+            analyze_ohlcv,
             candles,
             rsi_oversold=rsi_oversold,
             rsi_overbought=rsi_overbought,

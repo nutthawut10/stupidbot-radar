@@ -11,14 +11,115 @@ Supports:
 
 from __future__ import annotations
 
+import ipaddress
+import re
+import socket
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
 
 from app.database import RadarDatabase
 from data.market_data import THAILAND_TZ
+
+_BLOCKED_HOSTS = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "metadata.google.internal",
+        "metadata.goog",
+        "metadata",
+        "0.0.0.0",
+        "broadcasthost",
+    }
+)
+_BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
+_SAFE_TG_TOKEN_RE = re.compile(r"^[A-Za-z0-9:_-]{8,180}$")
+
+
+def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def validate_webhook_url(url: str, *, resolve_dns: bool = False) -> Tuple[bool, str]:
+    """
+    Validate webhook URL scheme and block SSRF targets (loopback, RFC1918 private,
+    link-local / cloud metadata 169.254.169.254, IPv6 ULA/link-local, .local/.internal,
+    obfuscated numeric/octal/hex IPv4, and userinfo credential injection).
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        return False, "Webhook URL must not be empty"
+
+    parsed = urlsplit(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False, "Invalid webhook URL scheme (must start with http:// or https://)"
+
+    if parsed.username is not None or parsed.password is not None:
+        return False, "Webhook URL must not contain embedded userinfo credentials"
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False, "Invalid webhook hostname"
+
+    if host in _BLOCKED_HOSTS or host.endswith(_BLOCKED_SUFFIXES):
+        return False, "Blocked private/internal webhook target (SSRF protection)"
+
+    # Standard IPv4 / IPv6 literal check
+    try:
+        ip_lit = ipaddress.ip_address(host)
+        if _is_blocked_ip(ip_lit):
+            return False, "Blocked private/internal webhook target (SSRF protection)"
+        return True, ""
+    except ValueError:
+        pass
+
+    # Catch obfuscated IPv4 literals (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+    try:
+        packed = socket.inet_aton(host)
+        ip_obf = ipaddress.IPv4Address(packed)
+        if _is_blocked_ip(ip_obf):
+            return False, "Blocked private/internal webhook target (SSRF protection)"
+        return True, ""
+    except OSError:
+        pass
+
+    if resolve_dns:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            for _fam, _stype, _proto, _canon, sockaddr in infos:
+                addr_str = str(sockaddr[0]).split("%")[0]
+                try:
+                    resolved_ip = ipaddress.ip_address(addr_str)
+                except ValueError:
+                    continue
+                if _is_blocked_ip(resolved_ip):
+                    return False, "Blocked private/internal webhook target (SSRF protection)"
+        except OSError:
+            # Unresolvable domain will fail safely inside httpx without touching internal IPs
+            pass
+
+    return True, ""
+
+
+def validate_telegram_bot_token(token: str) -> Tuple[bool, str]:
+    raw = str(token or "").strip()
+    if not raw:
+        return True, ""
+    if not _SAFE_TG_TOKEN_RE.match(raw):
+        return False, "Invalid Telegram bot token format (contains disallowed characters)"
+    return True, ""
 
 
 def build_rich_alert_payloads(signal: Dict[str, Any]) -> Dict[str, Any]:
@@ -41,7 +142,14 @@ def build_rich_alert_payloads(signal: Dict[str, Any]) -> Dict[str, Any]:
     now_th = datetime.now(THAILAND_TZ).strftime("%Y-%m-%d %H:%M:%S ICT")
 
     ccy = "฿" if quote == "THB" else "$"
-    price_str = f"{ccy}{price:,.6f}" if price < 0.01 else (f"{ccy}{price:,.4f}" if price < 10 else f"{ccy}{price:,.2f}")
+    if price < 0.001:
+        price_str = f"{ccy}{price:,.8f}"
+    elif price < 0.01:
+        price_str = f"{ccy}{price:,.6f}"
+    elif price < 10:
+        price_str = f"{ccy}{price:,.4f}"
+    else:
+        price_str = f"{ccy}{price:,.2f}"
     is_bull = verdict in ("STRONG BUY", "BUY WATCH")
     embed_color = 0x10B981 if verdict == "STRONG BUY" else (0x1E40AF if verdict == "BUY WATCH" else (0xB91C1C if verdict == "STRONG SELL" else 0xB45309))
     trigger_line = " · ".join(triggers) if triggers else "CDC Action Zone"
@@ -76,13 +184,13 @@ def build_rich_alert_payloads(signal: Dict[str, Any]) -> Dict[str, Any]:
                     {"name": "Volume", "value": f"{vol_ratio:.2f}x SMA20", "inline": True},
                     {"name": "EMA 200", "value": "Above" if above_ema200 else "Below", "inline": True},
                 ],
-                "footer": {"text": f"StupidBot Radar v1.0 (@nutthawut10) · {now_th}"},
+                "footer": {"text": f"StupidBot Radar v1.1.0 (@nutthawut10) · {now_th}"},
             }
         ],
     }
 
     generic_webhook_payload = {
-        "source": "StupidBot Radar v1.0",
+        "source": "StupidBot Radar v1.1.0",
         "timestamp_ict": now_th,
         "symbol": sym,
         "pair": f"{sym}/{quote}",
@@ -152,7 +260,7 @@ class AlertNotifier:
         else:
             sent_any = False
             all_ok = True
-            async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
+            async with httpx.AsyncClient(timeout=self.timeout_sec, follow_redirects=False) as client:
                 if cfg.get("telegram_enabled") and cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id"):
                     channels_used.append("telegram")
                     ok, detail = await self._send_telegram(
@@ -287,6 +395,9 @@ class AlertNotifier:
         chat_id: str,
         body: Dict[str, Any],
     ) -> tuple[bool, str]:
+        ok_tok, tok_err = validate_telegram_bot_token(bot_token)
+        if not ok_tok:
+            return False, f"Telegram error: {tok_err}"
         url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
         payload = {"chat_id": chat_id, **body}
         try:
@@ -305,9 +416,9 @@ class AlertNotifier:
         url: str,
         payload: Dict[str, Any],
     ) -> tuple[bool, str]:
-        parsed = urlsplit(str(url or "").strip())
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return False, "Webhook error: Invalid webhook URL scheme (must start with http:// or https://)"
+        ok_url, url_err = validate_webhook_url(url, resolve_dns=True)
+        if not ok_url:
+            return False, f"Webhook error: {url_err}"
         try:
             resp = await client.post(url, json=payload)
             if 200 <= resp.status_code < 300:

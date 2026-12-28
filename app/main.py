@@ -1,5 +1,5 @@
 """
-StupidBot Radar (v1.0.0) — FastAPI Backend & Live WebSocket Scanner Hub.
+StupidBot Radar (v1.1.0) — FastAPI Backend & Live WebSocket Scanner Hub.
 
 Exposes:
   - Clean & Bright 5-Tab Dashboard (`/`, `/static/*`, `/brand/*`)
@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -28,6 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from app.database import (
     BRAND_DIR,
     DEFAULT_DB_PATH,
+    ENV_FILE_PATH,
     STATIC_DIR,
     RadarDatabase,
 )
@@ -47,11 +51,38 @@ from data.market_data import (
     normalize_symbol,
 )
 from engine.backtester import run_180d_backtest
-from engine.notifier import AlertNotifier
+from engine.notifier import AlertNotifier, validate_telegram_bot_token, validate_webhook_url
 from engine.scanner import RadarScanner
 from exchanges.market_feed import MarketFeed
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
+
+# Load optional local .env alongside executable / repo root without overwriting OS env
+if ENV_FILE_PATH.exists():
+    load_dotenv(ENV_FILE_PATH, override=False)
+
+try:
+    import certifi
+
+    _ca_bundle = certifi.where()
+    if _ca_bundle and os.path.exists(_ca_bundle):
+        os.environ.setdefault("SSL_CERT_FILE", _ca_bundle)
+        os.environ.setdefault("REQUESTS_CA_BUNDLE", _ca_bundle)
+except Exception:
+    pass
+
+
+def _json_safe_error_value(obj: Any) -> Any:
+    """Recursively sanitize NaN/Infinity and non-JSON-safe objects for clean HTTP 422 responses."""
+    if isinstance(obj, float):
+        return str(obj) if not math.isfinite(obj) else obj
+    if isinstance(obj, dict):
+        return {str(k): _json_safe_error_value(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe_error_value(v) for v in obj]
+    if isinstance(obj, (str, int, bool)) or obj is None:
+        return obj
+    return str(obj)
 
 
 class RadarWebSocketHub:
@@ -279,10 +310,17 @@ def create_app(
 
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization"],
     )
+
+    @application.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        safe_errors = _json_safe_error_value(exc.errors())
+        return JSONResponse(status_code=422, content={"detail": safe_errors})
 
     if STATIC_DIR.exists():
         application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -369,11 +407,17 @@ def create_app(
         use_ema200_filter: bool = Query(default=True),
         use_volume_filter: bool = Query(default=True),
         use_rsi_filter: bool = Query(default=True),
-        volume_spike_threshold: float = Query(default=1.8, ge=1.0, le=5.0),
-        rsi_oversold: float = Query(default=30.0, ge=10.0, le=45.0),
-        rsi_overbought: float = Query(default=70.0, ge=55.0, le=90.0),
+        volume_spike_threshold: float = Query(default=1.8, ge=1.0, le=5.0, allow_inf_nan=False),
+        rsi_oversold: float = Query(default=30.0, ge=10.0, le=45.0, allow_inf_nan=False),
+        rsi_overbought: float = Query(default=70.0, ge=55.0, le=90.0, allow_inf_nan=False),
     ) -> Dict[str, Any]:
         norm_sym = _validate_symbol(symbol)
+        if not (
+            math.isfinite(volume_spike_threshold)
+            and math.isfinite(rsi_oversold)
+            and math.isfinite(rsi_overbought)
+        ):
+            raise HTTPException(status_code=422, detail="Numeric parameters must be finite numbers")
         if rsi_oversold >= rsi_overbought:
             raise HTTPException(status_code=400, detail="rsi_oversold must be less than rsi_overbought")
         return await asyncio.to_thread(
@@ -451,7 +495,8 @@ def create_app(
 
     @application.get("/api/alerts/export.csv")
     async def api_alerts_csv() -> Response:
-        csv_text = "\ufeff" + state.db.export_alerts_csv()
+        csv_body = await asyncio.to_thread(state.db.export_alerts_csv)
+        csv_text = "\ufeff" + csv_body
         return Response(
             content=csv_text,
             media_type="text/csv; charset=utf-8",
@@ -532,6 +577,15 @@ def create_app(
                 if SECRET_MASK_MARKER in val:
                     updates.pop(secret_key, None)
                 else:
+                    if val:
+                        if secret_key == "telegram_bot_token":
+                            ok_tok, tok_err = validate_telegram_bot_token(val)
+                            if not ok_tok:
+                                raise HTTPException(status_code=400, detail=tok_err)
+                        else:
+                            ok_url, url_err = validate_webhook_url(val, resolve_dns=False)
+                            if not ok_url:
+                                raise HTTPException(status_code=400, detail=url_err)
                     updates[secret_key] = val
 
         updated = state.db.update_settings(updates)

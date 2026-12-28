@@ -373,11 +373,22 @@ class RadarDatabase:
             rows = conn.execute(sql, params).fetchall()
             out: List[Dict[str, Any]] = []
             for r in rows:
+                quote_ccy = "USDT"
+                try:
+                    pj = json.loads(r["payload_json"] or "{}")
+                    if isinstance(pj, dict) and pj.get("quote_currency"):
+                        quote_ccy = str(pj["quote_currency"]).upper()
+                    elif "/THB" in str(r["message"] or ""):
+                        quote_ccy = "THB"
+                except json.JSONDecodeError:
+                    if "/THB" in str(r["message"] or ""):
+                        quote_ccy = "THB"
                 out.append(
                     {
                         "id": int(r["id"]),
                         "created_at": r["created_at"],
                         "symbol": r["symbol"],
+                        "quote_currency": quote_ccy,
                         "timeframe": r["timeframe"],
                         "signal_type": r["signal_type"],
                         "cdc_zone": r["cdc_zone"],
@@ -391,6 +402,15 @@ class RadarDatabase:
                     }
                 )
             return out
+
+    @staticmethod
+    def _neutralize_csv_cell(val: Any) -> Any:
+        if not isinstance(val, str) or not val:
+            return val
+        stripped = val.lstrip(" \t\r\n")
+        if val[0] in ("=", "+", "-", "@", "\t", "\r") or (stripped and stripped[0] in ("=", "+", "-", "@")):
+            return "'" + val
+        return val
 
     def export_alerts_csv(self) -> str:
         alerts = self.list_alerts(limit=1000)
@@ -413,11 +433,8 @@ class RadarDatabase:
         writer = csv.DictWriter(buf, fieldnames=fieldnames)
         writer.writeheader()
         for row in alerts:
-            safe_row: Dict[str, Any] = {}
-            for k in fieldnames:
-                val = row.get(k, "")
-                if isinstance(val, str) and val[:1] in ("=", "+", "-", "@"):
-                    val = "'" + val
-                safe_row[k] = val
+            safe_row: Dict[str, Any] = {
+                k: self._neutralize_csv_cell(row.get(k, "")) for k in fieldnames
+            }
             writer.writerow(safe_row)
         return buf.getvalue()

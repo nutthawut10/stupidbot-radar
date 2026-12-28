@@ -1,6 +1,6 @@
 /* ==========================================================================
-   StupidBot Radar v1.0 — Swiss-Modern Compact Fintech Light Design System
-   Locally bundled 'Prompt' (400–700) | Zero decorative clutter
+   StupidBot Radar v1.1.0 — Swiss-Modern Compact Fintech Light Design System
+   Locally bundled 'Prompt' (400–900) | Zero decorative clutter
    ========================================================================== */
 
 @font-face {
@@ -31,6 +31,22 @@
   font-family: 'Prompt';
   src: url('/static/fonts/Prompt-Bold.ttf') format('truetype');
   font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Prompt';
+  src: url('/static/fonts/Prompt-ExtraBold.ttf') format('truetype');
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Prompt';
+  src: url('/static/fonts/Prompt-Black.ttf') format('truetype');
+  font-weight: 900;
   font-style: normal;
   font-display: swap;
 }
@@ -169,9 +185,15 @@ button, input, select, textarea {
 }
 
 .brand-ver {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--cobalt);
+  background: var(--cobalt-tint);
+  border: 1px solid var(--cobalt-border);
+  padding: 1px 6px;
+  border-radius: 999px;
+  line-height: 1.35;
 }
 
 .main-nav {
@@ -857,12 +879,23 @@ th.sort-desc .sort-ind::after {
   margin-bottom: 12px;
 }
 
+.kpi-grid-6 > *,
+.charts-grid-2 > *,
+.strategy-cards-grid > *,
+.settings-grid > *,
+.insp-metrics-strip > *,
+.watchlist-grid > *,
+.form-grid-2 > * {
+  min-width: 0;
+}
+
 .coin-hero-title {
   font-size: 16px;
   font-weight: 700;
   color: var(--text-primary);
   display: flex;
   align-items: baseline;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1003,15 +1036,15 @@ th.sort-desc .sort-ind::after {
 
 .echart-box {
   width: 100%;
-  height: 310px;
+  height: 330px;
 }
 
 .echart-tall {
-  height: 500px;
+  height: 540px;
 }
 
 .echart-heatmap {
-  height: 290px;
+  height: 330px;
 }
 
 .charts-grid-2 {
@@ -1526,8 +1559,8 @@ th.sort-desc .sort-ind::after {
     height: 24px;
     width: 24px;
   }
-  .brand-name { font-size: 13.5px; }
-  .brand-ver { display: none; }
+  .brand-name { font-size: 13px; }
+  .brand-ver { font-size: 9.5px; padding: 0 5px; }
   .topbar-actions { gap: 5px; }
   .status-badge {
     padding: 3px 8px;
@@ -1590,9 +1623,9 @@ th.sort-desc .sort-ind::after {
   .mini-metric strong { font-size: 12px; word-break: break-word; }
 
   .chart-card, .chart-card-lg { padding: 12px; }
-  .echart-box { height: 290px; }
-  .echart-tall { height: 440px; }
-  .echart-heatmap { height: 270px; }
+  .echart-box { height: 310px; }
+  .echart-tall { height: 470px; }
+  .echart-heatmap { height: 300px; }
 
   .bt-filter-bar { padding: 10px 12px; gap: 8px; }
   .bt-slider-wrap { width: 100%; flex-direction: column; align-items: stretch; gap: 4px; }

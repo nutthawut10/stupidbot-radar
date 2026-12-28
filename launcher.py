@@ -1,19 +1,21 @@
 """
-StupidBot Radar (v1.0.0) — Standalone & Source Auto-Open Launcher.
+StupidBot Radar (v1.1.0) — Standalone & Source Auto-Open Launcher.
 
-Starts the embedded FastAPI + Uvicorn server on port 8000 (or the next free
-port in 8000-8010), waits until /api/health responds 200 OK, and opens the
-Clean & Bright Web Dashboard automatically in the user's default browser.
+Starts the embedded FastAPI + Uvicorn server strictly on 127.0.0.1 (port 8000,
+or the next free port in 8000-8010), waits until /api/health responds 200 OK,
+and opens the Clean & Bright Web Dashboard automatically in the user's browser.
 
 Supports both:
-  - Standalone Windows executable (`StupidBotRadar.exe` built with PyInstaller)
+  - Standalone Windows executable (`StupidBot_Radar_v1.1.0.exe` / Portable ZIP)
   - Standard Python source execution (`python launcher.py`)
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import multiprocessing
+import os
 import socket
 import sys
 import threading
@@ -23,13 +25,39 @@ import urllib.request
 import webbrowser
 from typing import Optional
 
-import uvicorn
+APP_VERSION = "1.1.0"
+LOOPBACK_HOST = "127.0.0.1"
 
-from app.database import BUNDLE_DIR, DEFAULT_DB_PATH, ENV_FILE_PATH, RUNTIME_DIR
+
+def _configure_ssl_certs() -> Optional[str]:
+    """
+    Pin SSL_CERT_FILE and REQUESTS_CA_BUNDLE to certifi's CA bundle so HTTPS
+    calls to Binance / Bitkub / Telegram / Discord work cleanly on fresh
+    Windows 10/11 installations (both frozen .exe and Python source).
+    """
+    try:
+        import certifi
+
+        ca_path = certifi.where()
+        if ca_path and os.path.exists(ca_path):
+            os.environ.setdefault("SSL_CERT_FILE", ca_path)
+            os.environ.setdefault("REQUESTS_CA_BUNDLE", ca_path)
+            return ca_path
+    except Exception:
+        pass
+    return None
 
 
 def _configure_console_utf8() -> None:
-    """Prevent UnicodeEncodeError on legacy Windows consoles (CP874/CP1252)."""
+    """
+    Prevent UnicodeEncodeError on legacy Windows consoles (CP874/CP1252) and
+    safely guard None stdio handles (e.g., pythonw or windowed launches).
+    """
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
             try:
@@ -38,10 +66,59 @@ def _configure_console_utf8() -> None:
                 pass
 
 
+def _set_windows_console_title(title: str) -> None:
+    """Set a friendly Windows console title bar safely."""
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.kernel32.SetConsoleTitleW(title)
+        except Exception:
+            pass
+
+
+def _enforce_safe_bind_host(requested_host: str) -> str:
+    """
+    Bind strictly to 127.0.0.1 on desktop to prevent Windows Defender Firewall
+    popups and unauthorized LAN exposure. External binding (e.g., 0.0.0.0 in
+    Docker) is permitted only when STUPIDBOT_ALLOW_EXTERNAL_BIND=1 is set.
+    """
+    host = (requested_host or LOOPBACK_HOST).strip()
+    if host in ("127.0.0.1", "localhost"):
+        return LOOPBACK_HOST
+    allow_ext = os.environ.get("STUPIDBOT_ALLOW_EXTERNAL_BIND", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if allow_ext:
+        return host
+    return LOOPBACK_HOST
+
+
+# Configure SSL certificates early before any HTTP client is imported
+_configure_ssl_certs()
+
+from dotenv import load_dotenv  # noqa: E402
+import uvicorn  # noqa: E402
+
+from app.database import BUNDLE_DIR, DEFAULT_DB_PATH, ENV_FILE_PATH, RUNTIME_DIR  # noqa: E402
+
+
 def _is_port_available(host: str, port: int) -> bool:
-    """Return True if TCP (host, port) can be bound cleanly."""
+    """
+    Return True if TCP (host, port) can be bound cleanly without colliding with
+    an existing listener. Uses SO_EXCLUSIVEADDRUSE on Windows to prevent false
+    positives caused by Windows SO_REUSEADDR semantics.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if sys.platform == "win32":
+            excl = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if excl is not None:
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, excl, 1)
+                except OSError:
+                    pass
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind((host, port))
             return True
@@ -49,7 +126,9 @@ def _is_port_available(host: str, port: int) -> bool:
             return False
 
 
-def pick_available_port(host: str, preferred_port: int = 8000, fallback_end: int = 8010) -> int:
+def pick_available_port(
+    host: str, preferred_port: int = 8000, fallback_end: int = 8010
+) -> int:
     """Pick preferred_port if free; otherwise scan up to max(fallback_end, preferred+10)."""
     if _is_port_available(host, preferred_port):
         return preferred_port
@@ -65,7 +144,9 @@ def pick_available_port(host: str, preferred_port: int = 8000, fallback_end: int
     )
 
 
-def _open_browser_when_ready(url: str, health_url: str, timeout_sec: float = 25.0) -> None:
+def _open_browser_when_ready(
+    url: str, health_url: str, timeout_sec: float = 25.0
+) -> None:
     """Poll /api/health in a background thread and open browser as soon as server is live."""
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
@@ -87,7 +168,7 @@ def _print_banner(host: str, port: int, open_browser: bool) -> None:
     )
     url = f"http://{host}:{port}"
     print("=" * 68, flush=True)
-    print("  StupidBot Radar v1.0.0 — Starting...", flush=True)
+    print(f"  StupidBot Radar v{APP_VERSION} — Starting...", flush=True)
     print("  Multi-Coin Crypto Signal Scanner & Alert Studio | MIT Open Source", flush=True)
     print("  By Stupid Bot Channel (@nutthawut10)", flush=True)
     print("=" * 68, flush=True)
@@ -110,13 +191,13 @@ def _print_banner(host: str, port: int, open_browser: bool) -> None:
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="StupidBotRadar",
-        description="StupidBot Radar v1.0.0 — Multi-Coin Crypto Technical Scanner Launcher",
+        prog="StupidBot_Radar",
+        description=f"StupidBot Radar v{APP_VERSION} — Multi-Coin Crypto Technical Scanner Launcher",
     )
     parser.add_argument(
         "--host",
-        default="127.0.0.1",
-        help="Host interface to bind (default: 127.0.0.1)",
+        default=LOOPBACK_HOST,
+        help="Host interface to bind (strictly 127.0.0.1 on desktop to avoid Firewall popups)",
     )
     parser.add_argument(
         "--port",
@@ -134,20 +215,32 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[list[str]] = None) -> int:
     _configure_console_utf8()
-    args = parse_args(argv)
+    _configure_ssl_certs()
+    if ENV_FILE_PATH.exists():
+        load_dotenv(ENV_FILE_PATH, override=False)
 
-    port = pick_available_port(args.host, preferred_port=args.port, fallback_end=8010)
+    args = parse_args(argv)
+    bind_host = _enforce_safe_bind_host(args.host)
+    if bind_host != args.host:
+        print(
+            f"[Security] Overriding host '{args.host}' -> '{bind_host}' (set STUPIDBOT_ALLOW_EXTERNAL_BIND=1 for Docker).",
+            flush=True,
+        )
+
+    port = pick_available_port(bind_host, preferred_port=args.port, fallback_end=8010)
     if port != args.port:
         print(
             f"[Notice] Port {args.port} is busy — automatically switching to port {port}.",
             flush=True,
         )
 
-    url = f"http://{args.host}:{port}"
+    url_host = LOOPBACK_HOST if bind_host == "0.0.0.0" else bind_host
+    url = f"http://{url_host}:{port}"
     health_url = f"{url}/api/health"
     open_browser = not args.no_browser
 
-    _print_banner(args.host, port, open_browser=open_browser)
+    _set_windows_console_title(f"StupidBot Radar v{APP_VERSION} — {url}")
+    _print_banner(bind_host, port, open_browser=open_browser)
 
     # Direct app import guarantees clean PyInstaller resolution
     from app.main import app as fastapi_app
@@ -163,16 +256,26 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         uvicorn.run(
             fastapi_app,
-            host=args.host,
+            host=bind_host,
             port=port,
             log_level="info",
             use_colors=use_colors,
         )
     except KeyboardInterrupt:
-        print("\n[StupidBot Radar] Shutdown requested. SQLite alert logs saved safely.", flush=True)
+        print(
+            "\n[StupidBot Radar] Shutdown requested. SQLite alert logs saved safely.",
+            flush=True,
+        )
     return 0
 
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        _configure_console_utf8()
+        print(f"\n[StupidBot Radar Error] {exc}", flush=True)
+        if getattr(sys, "frozen", False) and sys.stdin and sys.stdin.isatty():
+            input("Press Enter to exit...")
+        raise SystemExit(1)

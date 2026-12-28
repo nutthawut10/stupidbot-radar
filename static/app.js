@@ -1,5 +1,5 @@
 /* ==========================================================================
-   StupidBot Radar v1.0 — Compact Fintech Dashboard + Local Apache ECharts 5
+   StupidBot Radar v1.1.0 — Compact Fintech Dashboard + Local Apache ECharts 5
    ========================================================================== */
 
 (() => {
@@ -65,8 +65,14 @@
     };
   }
 
+  function parseNumOrDefault(val, fallback) {
+    if (val === null || val === undefined || String(val).trim() === "") return fallback;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
   function syncDynamicThresholdLabels() {
-    const volThr = Number(state.settings?.volume_spike_threshold ?? 1.8).toFixed(1);
+    const volThr = parseNumOrDefault(state.settings?.volume_spike_threshold, 1.8).toFixed(1);
     const kpiLbl = $("kpiVolLabel");
     if (kpiLbl) kpiLbl.textContent = `Volume >=${volThr}x`;
     const optLbl = $("optVolSpikeFilter");
@@ -78,7 +84,7 @@
     const btSlider = $("btVolThreshold");
     const btVal = $("btVolThresholdVal");
     if (btSlider && btVal && !state.backtestData) {
-      const clamped = Math.min(2.5, Math.max(1.2, Number(volThr)));
+      const clamped = Math.min(3.5, Math.max(1.0, parseNumOrDefault(volThr, 1.8)));
       btSlider.value = clamped.toFixed(1);
       btVal.textContent = `${clamped.toFixed(1)}x`;
     }
@@ -90,11 +96,11 @@
     el.textContent = msg;
     el.classList.add("show");
     clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => el.classList.remove("show"), 3000);
+    showToast._t = setTimeout(() => el.classList.remove("show"), 3200);
   }
 
   function fmtPrice(v, quote = "USDT") {
-    const n = Number(v || 0);
+    const n = parseNumOrDefault(v, 0);
     const prefix = String(quote || "USDT").toUpperCase() === "THB" ? "฿" : "$";
     if (n === 0) return prefix + "0";
     if (n < 0.001) return prefix + n.toFixed(8);
@@ -104,18 +110,36 @@
   }
 
   function fmtAxisPrice(v, quote = "USDT", compact = false) {
-    const n = Number(v || 0);
+    const n = parseNumOrDefault(v, 0);
     const prefix = String(quote || "USDT").toUpperCase() === "THB" ? "฿" : "$";
     if (n === 0) return prefix + "0";
-    if (n < 0.001) return prefix + n.toFixed(6);
-    if (n < 1) return prefix + n.toFixed(3);
+    if (n < 0.0001) return compact ? prefix + n.toExponential(1) : prefix + n.toFixed(8);
+    if (n < 0.001) return prefix + n.toFixed(7);
+    if (n < 1) return prefix + n.toFixed(4);
     if (n < 100) return prefix + n.toFixed(2);
-    if (compact && n >= 10000) return prefix + (n / 1000).toFixed(0) + "k";
+    if (compact && n >= 1000000) return prefix + (n / 1000000).toFixed(2) + "M";
+    if (compact && n >= 10000) return prefix + (n / 1000).toFixed(1) + "k";
     return prefix + Math.round(n).toLocaleString("en-US");
   }
 
+  function fmtCompactVolume(v) {
+    const n = parseNumOrDefault(v, 0);
+    const abs = Math.abs(n);
+    if (abs >= 1e12) return (n / 1e12).toFixed(1) + "T";
+    if (abs >= 1e9) return (n / 1e9).toFixed(1) + "B";
+    if (abs >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    if (abs >= 1e3) return (n / 1e3).toFixed(1) + "K";
+    return Math.round(n).toString();
+  }
+
+  function fmtCompactDollar(v) {
+    const n = parseNumOrDefault(v, 0);
+    if (Math.abs(n) >= 1000) return "$" + (n / 1000).toFixed(1) + "k";
+    return "$" + Math.round(n).toLocaleString("en-US");
+  }
+
   function fmtPct(v) {
-    const n = Number(v || 0);
+    const n = parseNumOrDefault(v, 0);
     return (n >= 0 ? "+" : "") + n.toFixed(2) + "%";
   }
 
@@ -139,7 +163,8 @@
       .join(" ");
     const up = values[values.length - 1] >= values[0];
     const stroke = up ? PALETTE.bull : PALETTE.bear;
-    return `<svg class="spark-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none"><polyline points="${pts}" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const chg = values[0] > 0 ? ((values[values.length - 1] / values[0] - 1) * 100).toFixed(2) : "0.00";
+    return `<svg class="spark-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" role="img" aria-label="24-bar trend ${chg}%"><title>24-bar trend: ${up ? "+" : ""}${chg}%</title><polyline points="${pts}" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   }
 
   function getOrInitChart(domId) {
@@ -167,8 +192,20 @@
       ...options,
     });
     if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 140)}`);
+      let detailMsg = "";
+      try {
+        const errJson = await resp.json();
+        if (typeof errJson?.detail === "string") {
+          detailMsg = errJson.detail;
+        } else if (Array.isArray(errJson?.detail) && errJson.detail.length) {
+          detailMsg = errJson.detail.map((e) => e.msg || JSON.stringify(e)).join("; ");
+        }
+      } catch (_) {
+        try {
+          detailMsg = (await resp.text()).slice(0, 140);
+        } catch (__) {}
+      }
+      throw new Error(`HTTP ${resp.status}: ${detailMsg || resp.statusText}`);
     }
     return resp.json();
   }
@@ -248,7 +285,15 @@
       bitkub: "Bitkub Live (THB)",
       offline_sim: "Offline Dataset",
     };
-    $("dataSourceBadge").textContent = srcLabels[data.data_source] || data.data_source;
+    const srcBadge = $("dataSourceBadge");
+    if (srcBadge) {
+      srcBadge.textContent = srcLabels[data.data_source] || data.data_source;
+      const bd = data.source_breakdown || {};
+      const bdText = Object.entries(bd)
+        .map(([k, v]) => `${srcLabels[k] || k}: ${v}`)
+        .join(" · ");
+      if (bdText) srcBadge.title = bdText;
+    }
 
     $("kpiTotalCoins").textContent = sum.total_coins ?? 0;
     $("kpiStrongBuy").textContent = sum.strong_buy_count ?? 0;
@@ -258,29 +303,37 @@
     $("kpiTopCoin").textContent = `${sum.top_opportunity || "BTC"} (${sum.top_opportunity_score ?? 0})`;
     $("kpiAvgScore").textContent = `เฉลี่ย ${sum.avg_radar_score ?? 50}`;
 
-    populateSymbolSelects((data.coins || []).map((c) => c.symbol));
+    const quoteMap = {};
+    (data.coins || []).forEach((c) => {
+      quoteMap[c.symbol] = c.quote_currency || (c.data_source === "bitkub" ? "THB" : "USDT");
+    });
+    populateSymbolSelects((data.coins || []).map((c) => c.symbol), quoteMap);
     syncSortHeaders();
     renderRadarTable();
   }
 
-  function populateSymbolSelects(symbols) {
+  function populateSymbolSelects(symbols, quoteMap = {}) {
     const syms = symbols.length ? symbols : ["BTC", "ETH", "SOL", "BNB", "LINK", "AVAX"];
     const uniqueSorted = [...new Set(syms)];
     ["inspectorSymbolSelect", "btSymbolSelect", "testNotifySymbol"].forEach((id) => {
       const sel = $(id);
       if (!sel) return;
       const prev = sel.value || (id === "btSymbolSelect" ? state.btSymbol : state.selectedSymbol);
+      const labelsWanted = uniqueSorted.map((s) =>
+        id === "btSymbolSelect" ? `${s}/USDT` : `${s}/${quoteMap[s] || "USDT"}`
+      );
       const currentVals = [...sel.options].map((o) => o.value);
+      const currentLabels = [...sel.options].map((o) => o.textContent);
       const same =
         currentVals.length === uniqueSorted.length &&
-        currentVals.every((v, i) => v === uniqueSorted[i]);
+        currentVals.every((v, i) => v === uniqueSorted[i] && currentLabels[i] === labelsWanted[i]);
       if (same) return;
 
       sel.innerHTML = "";
-      uniqueSorted.forEach((s) => {
+      uniqueSorted.forEach((s, idx) => {
         const opt = document.createElement("option");
         opt.value = s;
-        opt.textContent = `${s}/USDT`;
+        opt.textContent = labelsWanted[idx];
         sel.appendChild(opt);
       });
       const targetVal = uniqueSorted.includes(prev) ? prev : uniqueSorted[0];
@@ -333,6 +386,9 @@
       return;
     }
 
+    const rsiOs = parseNumOrDefault(state.settings?.rsi_oversold, 30);
+    const rsiOb = parseNumOrDefault(state.settings?.rsi_overbought, 70);
+
     tbody.innerHTML = rows
       .map((r) => {
         const quote = r.quote_currency || (r.data_source === "bitkub" ? "THB" : "USDT");
@@ -345,7 +401,7 @@
         const emaBadge = r.above_ema200
           ? `<span class="ema-pill ema-above">เหนือ</span>`
           : `<span class="ema-pill ema-below">ใต้</span>`;
-        const rsiColor = r.rsi <= 30 ? PALETTE.bull : r.rsi >= 70 ? PALETTE.bear : PALETTE.textPrimary;
+        const rsiColor = r.rsi <= rsiOs ? PALETTE.bull : r.rsi >= rsiOb ? PALETTE.bear : PALETTE.textPrimary;
         const divBadge =
           r.rsi_divergence && r.rsi_divergence !== "NONE"
             ? `<span class="div-tag div-${escapeHtml(r.rsi_divergence)}">${r.rsi_divergence === "BULLISH" ? "BULL" : "BEAR"}</span>`
@@ -458,30 +514,75 @@
     return kept;
   }
 
+  function selectVolumeSpikeLabelIndices(ratios, threshold, minGap = 10) {
+    const picked = new Set();
+    const n = ratios.length;
+    if (!n) return picked;
+
+    // Candidate spike bars sorted by strongest spike first
+    const spikes = [];
+    for (let i = 0; i < n; i++) {
+      if (ratios[i] >= threshold) {
+        spikes.push({ i, r: ratios[i] });
+      }
+    }
+    if (!spikes.length) return picked;
+
+    // Always highlight the most recent spike bar if within the last 3 bars
+    const lastSpike = spikes[spikes.length - 1];
+    if (lastSpike.i >= n - 3) {
+      picked.add(lastSpike.i);
+    }
+
+    // Greedily pick strongest remaining non-overlapping spikes (max 8 labels)
+    spikes.sort((a, b) => b.r - a.r);
+    for (const sp of spikes) {
+      if (picked.size >= 8) break;
+      let tooClose = false;
+      for (const idx of picked) {
+        if (Math.abs(sp.i - idx) < minGap) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) picked.add(sp.i);
+    }
+    return picked;
+  }
+
   function renderInspectorChart(data) {
     const ch = getOrInitChart("inspectorMainChart");
     if (!ch) return;
     const compact = isCompactViewport();
     const c = data.chart;
     const quote = data.quote_currency || (data.data_source === "bitkub" ? "THB" : "USDT");
+    const ccySymbol = String(quote).toUpperCase() === "THB" ? "฿" : "$";
     const labels = c.timestamps.map((t) => t.slice(5));
-    const volThr = Number(state.settings?.volume_spike_threshold ?? 1.8);
-    const rsiOver = Number(state.settings?.rsi_overbought ?? 70);
-    const rsiUnder = Number(state.settings?.rsi_oversold ?? 30);
+    const volThr = parseNumOrDefault(state.settings?.volume_spike_threshold, 1.8);
+    const rsiOver = parseNumOrDefault(state.settings?.rsi_overbought, 70);
+    const rsiUnder = parseNumOrDefault(state.settings?.rsi_oversold, 30);
 
     const markAreaData = (c.zone_areas || []).map((a) => [
       {
         xAxis: a.start_time.slice(5),
         itemStyle: {
-          color: a.zone === "GREEN" ? "rgba(4, 120, 87, 0.055)" : "rgba(185, 28, 28, 0.045)",
+          color: a.zone === "GREEN" ? "rgba(4, 120, 87, 0.06)" : "rgba(185, 28, 28, 0.05)",
         },
       },
       { xAxis: a.end_time.slice(5) },
     ]);
 
-    const gap = compact ? 14 : 8;
+    const gap = compact ? 16 : 9;
     const buyList = thinMarkers(c.buy_markers, gap);
     const sellList = thinMarkers(c.sell_markers, gap);
+
+    // Find exact period High & Low bars for non-overlapping price callout badges
+    let maxIdx = 0;
+    let minIdx = 0;
+    for (let i = 1; i < c.close.length; i++) {
+      if (c.close[i] > c.close[maxIdx]) maxIdx = i;
+      if (c.close[i] < c.close[minIdx]) minIdx = i;
+    }
 
     const markPoints = [
       ...buyList.map((m) => ({
@@ -506,15 +607,82 @@
       })),
     ];
 
-    const volData = c.volume.map((v, i) => ({
-      value: v,
-      itemStyle: {
-        color: c.volume_ratio[i] >= volThr ? PALETTE.bull : PALETTE.volNormal,
-      },
-    }));
+    if (labels.length > 0) {
+      markPoints.push(
+        {
+          name: "High",
+          coord: [labels[maxIdx], c.close[maxIdx]],
+          value: `H ${fmtAxisPrice(c.close[maxIdx], quote, compact)}`,
+          symbol: "circle",
+          symbolSize: 6,
+          itemStyle: { color: PALETTE.bull, borderColor: "#FFFFFF", borderWidth: 1.5 },
+          label: {
+            show: true,
+            position: "top",
+            distance: 5,
+            backgroundColor: "#ECFDF5",
+            borderColor: "#A7F3D0",
+            borderWidth: 1,
+            borderRadius: 4,
+            padding: [2, 5],
+            color: PALETTE.bull,
+            fontSize: compact ? 8.5 : 10,
+            fontWeight: 700,
+            fontFamily: FONT_FAMILY,
+          },
+        },
+        {
+          name: "Low",
+          coord: [labels[minIdx], c.close[minIdx]],
+          value: `L ${fmtAxisPrice(c.close[minIdx], quote, compact)}`,
+          symbol: "circle",
+          symbolSize: 6,
+          itemStyle: { color: PALETTE.bear, borderColor: "#FFFFFF", borderWidth: 1.5 },
+          label: {
+            show: true,
+            position: "bottom",
+            distance: 5,
+            backgroundColor: "#FEF2F2",
+            borderColor: "#FECACA",
+            borderWidth: 1,
+            borderRadius: 4,
+            padding: [2, 5],
+            color: PALETTE.bear,
+            fontSize: compact ? 8.5 : 10,
+            fontWeight: 700,
+            fontFamily: FONT_FAMILY,
+          },
+        }
+      );
+    }
 
-    const gLeft = compact ? 54 : 70;
-    const gRight = compact ? 12 : 22;
+    const spikeLabelSet = selectVolumeSpikeLabelIndices(c.volume_ratio || [], volThr, compact ? 18 : 10);
+    const volData = c.volume.map((v, i) => {
+      const ratio = parseNumOrDefault(c.volume_ratio[i], 1);
+      const isHot = ratio >= volThr;
+      return {
+        value: v,
+        itemStyle: {
+          color: isHot ? PALETTE.bull : PALETTE.volNormal,
+          borderRadius: [2, 2, 0, 0],
+        },
+        label: spikeLabelSet.has(i)
+          ? {
+              show: true,
+              position: "top",
+              distance: 2,
+              formatter: `${ratio.toFixed(1)}x`,
+              color: PALETTE.bull,
+              fontSize: compact ? 8 : 9.5,
+              fontWeight: 700,
+              fontFamily: FONT_FAMILY,
+            }
+          : { show: false },
+      };
+    });
+
+    const gLeft = compact ? 54 : 74;
+    const gRight = compact ? 66 : 112;
 
     ch.setOption(
       {
@@ -528,13 +696,13 @@
           borderColor: PALETTE.axisLine,
           borderWidth: 1,
           textStyle: { fontFamily: FONT_FAMILY, color: PALETTE.textPrimary, fontSize: 12 },
-          valueFormatter: (val) => (typeof val === "number" ? val.toLocaleString("en-US", { maximumFractionDigits: 4 }) : val),
+          valueFormatter: (val) => (typeof val === "number" ? val.toLocaleString("en-US", { maximumFractionDigits: 8 }) : val),
         },
         axisPointer: { link: [{ xAxisIndex: "all" }] },
         grid: [
-          { left: gLeft, right: gRight, top: 18, height: "53%" },
-          { left: gLeft, right: gRight, top: "62%", height: "16%" },
-          { left: gLeft, right: gRight, top: "82%", height: "12%" },
+          { left: gLeft, right: gRight, top: 28, height: "49%" },
+          { left: gLeft, right: gRight, top: "61%", height: "16%" },
+          { left: gLeft, right: gRight, top: "81%", height: "13%" },
         ],
         xAxis: [
           { type: "category", data: labels, gridIndex: 0, axisLabel: { show: false }, axisLine: { lineStyle: { color: PALETTE.axisLine } }, axisTick: { show: false } },
@@ -543,16 +711,20 @@
         ],
         yAxis: [
           {
+            name: `ราคา (${ccySymbol})`,
+            nameLocation: "end",
+            nameGap: 10,
+            nameTextStyle: { fontSize: compact ? 9.5 : 10.5, fontWeight: 600, color: PALETTE.textSecondary, align: "right", fontFamily: FONT_FAMILY },
             scale: true,
             gridIndex: 0,
             splitLine: { lineStyle: { color: PALETTE.gridLine } },
-            axisLabel: { fontSize: compact ? 10 : 11, color: PALETTE.textSecondary, formatter: (v) => fmtAxisPrice(v, quote, compact) },
+            axisLabel: { fontSize: compact ? 9.5 : 11, color: PALETTE.textSecondary, formatter: (v) => fmtAxisPrice(v, quote, compact) },
           },
           {
             name: "RSI",
             nameLocation: "middle",
-            nameGap: compact ? 30 : 38,
-            nameTextStyle: { fontSize: 10, fontWeight: 600, color: PALETTE.textMuted },
+            nameGap: compact ? 32 : 42,
+            nameTextStyle: { fontSize: 10, fontWeight: 600, color: PALETTE.textSecondary, fontFamily: FONT_FAMILY },
             min: 0,
             max: 100,
             interval: 35,
@@ -563,13 +735,13 @@
           {
             name: "Vol",
             nameLocation: "middle",
-            nameGap: compact ? 30 : 38,
-            nameTextStyle: { fontSize: 10, fontWeight: 600, color: PALETTE.textMuted },
+            nameGap: compact ? 32 : 42,
+            nameTextStyle: { fontSize: 10, fontWeight: 600, color: PALETTE.textSecondary, fontFamily: FONT_FAMILY },
             scale: true,
             gridIndex: 2,
             splitNumber: 2,
-            splitLine: { show: false },
-            axisLabel: { show: false },
+            splitLine: { lineStyle: { color: PALETTE.gridLine } },
+            axisLabel: { show: true, fontSize: compact ? 8.5 : 9.5, color: PALETTE.textMuted, formatter: (v) => fmtCompactVolume(v) },
           },
         ],
         series: [
@@ -580,9 +752,22 @@
             yAxisIndex: 0,
             data: c.close,
             showSymbol: false,
-            lineStyle: { width: 1.9, color: PALETTE.cobalt },
+            lineStyle: { width: 2.0, color: PALETTE.cobalt },
+            endLabel: {
+              show: true,
+              distance: 4,
+              formatter: (p) => fmtAxisPrice(p.value, quote, compact),
+              backgroundColor: PALETTE.cobalt,
+              color: "#FFFFFF",
+              padding: [2, 5],
+              borderRadius: 4,
+              fontSize: compact ? 8.5 : 10,
+              fontWeight: 700,
+              fontFamily: FONT_FAMILY,
+            },
+            labelLayout: { moveOverlap: "shiftY", hideOverlap: true },
             markArea: { silent: true, data: markAreaData },
-            markPoint: { data: markPoints },
+            markPoint: { data: markPoints, animation: false },
           },
           {
             name: "EMA 12",
@@ -592,6 +777,21 @@
             data: c.ema12,
             showSymbol: false,
             lineStyle: { width: 1.3, color: PALETTE.bull },
+            endLabel: {
+              show: !compact,
+              distance: 4,
+              formatter: (p) => `E12 ${fmtAxisPrice(p.value, quote, true)}`,
+              color: PALETTE.bull,
+              backgroundColor: "#ECFDF5",
+              borderColor: "#A7F3D0",
+              borderWidth: 1,
+              padding: [1, 4],
+              borderRadius: 3,
+              fontSize: 9,
+              fontWeight: 600,
+              fontFamily: FONT_FAMILY,
+            },
+            labelLayout: { moveOverlap: "shiftY", hideOverlap: true },
           },
           {
             name: "EMA 26",
@@ -601,6 +801,21 @@
             data: c.ema26,
             showSymbol: false,
             lineStyle: { width: 1.3, color: PALETTE.bear },
+            endLabel: {
+              show: !compact,
+              distance: 4,
+              formatter: (p) => `E26 ${fmtAxisPrice(p.value, quote, true)}`,
+              color: PALETTE.bear,
+              backgroundColor: "#FEF2F2",
+              borderColor: "#FECACA",
+              borderWidth: 1,
+              padding: [1, 4],
+              borderRadius: 3,
+              fontSize: 9,
+              fontWeight: 600,
+              fontFamily: FONT_FAMILY,
+            },
+            labelLayout: { moveOverlap: "shiftY", hideOverlap: true },
           },
           {
             name: "EMA 200",
@@ -609,7 +824,22 @@
             yAxisIndex: 0,
             data: c.ema200,
             showSymbol: false,
-            lineStyle: { width: 1.4, type: "dashed", color: "#334155" },
+            lineStyle: { width: 1.5, type: "dashed", color: "#334155" },
+            endLabel: {
+              show: true,
+              distance: 4,
+              formatter: (p) => `${compact ? "E200" : "EMA200"} ${fmtAxisPrice(p.value, quote, true)}`,
+              backgroundColor: "#F1F5F9",
+              borderColor: "#94A3B8",
+              borderWidth: 1,
+              color: "#1E293B",
+              padding: [2, 4],
+              borderRadius: 3,
+              fontSize: compact ? 8 : 9.5,
+              fontWeight: 600,
+              fontFamily: FONT_FAMILY,
+            },
+            labelLayout: { moveOverlap: "shiftY", hideOverlap: true },
           },
           {
             name: "RSI (14)",
@@ -618,15 +848,53 @@
             yAxisIndex: 1,
             data: c.rsi,
             showSymbol: false,
-            lineStyle: { width: 1.5, color: PALETTE.cobalt },
+            lineStyle: { width: 1.6, color: PALETTE.cobalt },
+            endLabel: {
+              show: true,
+              distance: 4,
+              formatter: (p) => `RSI ${parseNumOrDefault(p.value, 50).toFixed(1)}`,
+              backgroundColor: "#EFF6FF",
+              borderColor: "#BFDBFE",
+              borderWidth: 1,
+              color: PALETTE.cobalt,
+              padding: [2, 5],
+              borderRadius: 3,
+              fontSize: compact ? 8.5 : 9.5,
+              fontWeight: 700,
+              fontFamily: FONT_FAMILY,
+            },
+            labelLayout: { hideOverlap: true },
             markLine: {
               silent: true,
               symbol: "none",
               lineStyle: { type: "dashed", width: 1 },
-              label: { show: !compact, fontSize: 10, color: PALETTE.textMuted },
               data: [
-                { yAxis: rsiOver, lineStyle: { color: "#FCA5A5" } },
-                { yAxis: rsiUnder, lineStyle: { color: "#6EE7B7" } },
+                {
+                  yAxis: rsiOver,
+                  lineStyle: { color: "#FCA5A5" },
+                  label: {
+                    show: true,
+                    position: "insideStartTop",
+                    formatter: `OB ${rsiOver}`,
+                    fontSize: compact ? 8.5 : 9.5,
+                    fontWeight: 600,
+                    color: PALETTE.bear,
+                    fontFamily: FONT_FAMILY,
+                  },
+                },
+                {
+                  yAxis: rsiUnder,
+                  lineStyle: { color: "#6EE7B7" },
+                  label: {
+                    show: true,
+                    position: "insideStartBottom",
+                    formatter: `OS ${rsiUnder}`,
+                    fontSize: compact ? 8.5 : 9.5,
+                    fontWeight: 600,
+                    color: PALETTE.bull,
+                    fontFamily: FONT_FAMILY,
+                  },
+                },
               ],
             },
           },
@@ -637,6 +905,7 @@
             yAxisIndex: 2,
             data: volData,
             barMaxWidth: 7,
+            labelLayout: { hideOverlap: true },
           },
         ],
       },
@@ -659,9 +928,9 @@
       use_ema200_filter: $("btEma200Toggle")?.checked ?? true,
       use_volume_filter: $("btVolToggle")?.checked ?? true,
       use_rsi_filter: $("btRsiToggle")?.checked ?? true,
-      volume_spike_threshold: parseFloat($("btVolThreshold")?.value || "1.8"),
-      rsi_oversold: Number(state.settings?.rsi_oversold ?? 30),
-      rsi_overbought: Number(state.settings?.rsi_overbought ?? 70),
+      volume_spike_threshold: parseNumOrDefault($("btVolThreshold")?.value, 1.8),
+      rsi_oversold: parseNumOrDefault(state.settings?.rsi_oversold, 30),
+      rsi_overbought: parseNumOrDefault(state.settings?.rsi_overbought, 70),
     };
     const reqId = ++state.reqSeq.backtest;
     try {
@@ -716,11 +985,34 @@
   function renderBacktestCharts(data) {
     const charts = data.charts;
     const compact = isCompactViewport();
+    const stratMap = {};
+    (data.strategies || []).forEach((s) => {
+      stratMap[s.key] = s;
+    });
+    const initCap = parseNumOrDefault(data.initial_capital, 10000);
 
-    // 1. Cumulative Equity Curve
+    // 1. Cumulative Equity Curve (with Initial Capital markLine, Peak markPoint & endLabels)
     const eqCh = getOrInitChart("btEquityChart");
     if (eqCh) {
       const eq = charts.equity_curve;
+      const fmtEndRoi = (key, shortTag) => (p) => {
+        const val = parseNumOrDefault(p.value, initCap);
+        const roi = stratMap[key]?.net_return_pct ?? ((val / initCap - 1) * 100);
+        const sign = roi >= 0 ? "+" : "";
+        return compact
+          ? `${shortTag} ${sign}${roi.toFixed(0)}%`
+          : `${shortTag} ${fmtCompactDollar(val)} (${sign}${roi.toFixed(1)}%)`;
+      };
+
+      const proSeries = eq.radar_pro || [];
+      let proPeakIdx = 0;
+      for (let i = 1; i < proSeries.length; i++) {
+        if (parseNumOrDefault(proSeries[i], 0) > parseNumOrDefault(proSeries[proPeakIdx], 0)) {
+          proPeakIdx = i;
+        }
+      }
+      const peakNearRight = proSeries.length > 0 && proPeakIdx >= proSeries.length * 0.68;
+
       eqCh.setOption(
         {
           animationDuration: 300,
@@ -731,42 +1023,216 @@
             confine: true,
             backgroundColor: "#FFFFFF",
             borderColor: PALETTE.axisLine,
-            valueFormatter: (v) => "$" + Number(v || 0).toLocaleString("en-US", { maximumFractionDigits: 0 }),
+            valueFormatter: (v) => "$" + parseNumOrDefault(v, 0).toLocaleString("en-US", { maximumFractionDigits: 0 }),
           },
           legend: {
             bottom: 2,
             itemGap: compact ? 8 : 14,
             itemWidth: compact ? 14 : 18,
-            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 11.5, color: PALETTE.textSecondary },
+            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10 : 11.5, color: PALETTE.textSecondary },
           },
-          grid: { left: compact ? 52 : 62, right: compact ? 12 : 18, top: 14, bottom: compact ? 70 : 48 },
+          grid: { left: compact ? 52 : 66, right: compact ? 76 : 146, top: 42, bottom: compact ? 64 : 46 },
           xAxis: {
             type: "category",
             data: eq.dates,
             axisLine: { lineStyle: { color: PALETTE.axisLine } },
-            axisLabel: { fontSize: compact ? 10 : 11, color: PALETTE.textSecondary, hideOverlap: true },
+            axisLabel: { fontSize: compact ? 9.5 : 11, color: PALETTE.textSecondary, hideOverlap: true },
           },
           yAxis: {
+            name: "มูลค่าพอร์ต ($)",
+            nameLocation: "end",
+            nameGap: 12,
+            nameTextStyle: { fontSize: compact ? 9.5 : 10.5, fontWeight: 600, color: PALETTE.textSecondary, fontFamily: FONT_FAMILY },
             type: "value",
             scale: true,
-            axisLabel: { fontSize: compact ? 10 : 11, color: PALETTE.textSecondary, formatter: (v) => "$" + v.toLocaleString() },
+            axisLabel: { fontSize: compact ? 9.5 : 11, color: PALETTE.textSecondary, formatter: (v) => (compact ? fmtCompactDollar(v) : "$" + Number(v).toLocaleString()) },
             splitLine: { lineStyle: { color: PALETTE.gridLine } },
           },
           series: [
-            { name: "Radar Pro", type: "line", data: eq.radar_pro, showSymbol: false, lineStyle: { width: 2.4, color: PALETTE.bull } },
-            { name: "CDC Only", type: "line", data: eq.cdc_only, showSymbol: false, lineStyle: { width: 1.6, color: PALETTE.cobalt } },
-            { name: "RSI 30/70", type: "line", data: eq.rsi_reversion, showSymbol: false, lineStyle: { width: 1.6, color: PALETTE.warn } },
-            { name: "Raw EMA", type: "line", data: eq.raw_ema, showSymbol: false, lineStyle: { width: 1.4, type: "dashed", color: PALETTE.slateLight } },
+            {
+              name: "Radar Pro",
+              type: "line",
+              z: 10,
+              data: proSeries,
+              showSymbol: false,
+              lineStyle: { width: 2.5, color: PALETTE.bull },
+              endLabel: {
+                show: true,
+                distance: compact ? 7 : 10,
+                formatter: fmtEndRoi("radar_pro", "Pro"),
+                backgroundColor: "#ECFDF5",
+                borderColor: "#A7F3D0",
+                borderWidth: 1,
+                borderRadius: 4,
+                padding: [2, 6],
+                color: PALETTE.bull,
+                fontSize: compact ? 8.5 : 10,
+                fontWeight: 700,
+                fontFamily: FONT_FAMILY,
+              },
+              labelLayout: { moveOverlap: "shiftY" },
+              markLine: {
+                silent: true,
+                symbol: "none",
+                lineStyle: { type: "dashed", color: "#94A3B8", width: 1.1 },
+                label: {
+                  show: true,
+                  position: "insideEndBottom",
+                  distance: 5,
+                  formatter: `ทุนเริ่ม $${initCap.toLocaleString()}`,
+                  backgroundColor: "rgba(255, 255, 255, 0.94)",
+                  borderColor: "#CBD5E1",
+                  borderWidth: 1,
+                  borderRadius: 4,
+                  padding: [2, 6],
+                  color: "#475569",
+                  fontSize: compact ? 8.5 : 10,
+                  fontWeight: 600,
+                  fontFamily: FONT_FAMILY,
+                },
+                data: [{ yAxis: initCap }],
+              },
+              markPoint: {
+                animation: false,
+                symbol: "circle",
+                symbolSize: 6,
+                itemStyle: { color: PALETTE.bull, borderColor: "#FFFFFF", borderWidth: 1.5 },
+                data: proSeries.length
+                  ? [
+                      {
+                        name: "Peak",
+                        coord: [eq.dates[proPeakIdx], proSeries[proPeakIdx]],
+                        value: proSeries[proPeakIdx],
+                        label: {
+                          show: true,
+                          position: "top",
+                          distance: 6,
+                          align: peakNearRight ? "right" : "center",
+                          offset: peakNearRight ? [-6, -2] : [0, -2],
+                          formatter: (p) => `Peak ${fmtCompactDollar(p.value)}`,
+                          backgroundColor: "rgba(255, 255, 255, 0.96)",
+                          borderColor: "#A7F3D0",
+                          borderWidth: 1,
+                          borderRadius: 4,
+                          padding: [2, 6],
+                          color: PALETTE.bull,
+                          fontSize: compact ? 8.5 : 9.5,
+                          fontWeight: 700,
+                          fontFamily: FONT_FAMILY,
+                        },
+                      },
+                    ]
+                  : [],
+              },
+            },
+            {
+              name: "CDC Only",
+              type: "line",
+              z: 6,
+              data: eq.cdc_only,
+              showSymbol: false,
+              lineStyle: { width: 1.6, color: PALETTE.cobalt },
+              endLabel: {
+                show: true,
+                distance: compact ? 7 : 10,
+                formatter: fmtEndRoi("cdc_only", "CDC"),
+                backgroundColor: "rgba(255, 255, 255, 0.94)",
+                borderRadius: 3,
+                padding: [1, 4],
+                color: PALETTE.cobalt,
+                fontSize: compact ? 8.5 : 9.5,
+                fontWeight: 600,
+                fontFamily: FONT_FAMILY,
+              },
+              labelLayout: { moveOverlap: "shiftY" },
+            },
+            {
+              name: "RSI 30/70",
+              type: "line",
+              z: 5,
+              data: eq.rsi_reversion,
+              showSymbol: false,
+              lineStyle: { width: 1.6, color: PALETTE.warn },
+              endLabel: {
+                show: true,
+                distance: compact ? 7 : 10,
+                formatter: fmtEndRoi("rsi_reversion", "RSI"),
+                backgroundColor: "rgba(255, 255, 255, 0.94)",
+                borderRadius: 3,
+                padding: [1, 4],
+                color: PALETTE.warn,
+                fontSize: compact ? 8.5 : 9.5,
+                fontWeight: 600,
+                fontFamily: FONT_FAMILY,
+              },
+              labelLayout: { moveOverlap: "shiftY" },
+            },
+            {
+              name: "Raw EMA",
+              type: "line",
+              z: 4,
+              data: eq.raw_ema,
+              showSymbol: false,
+              lineStyle: { width: 1.4, type: "dashed", color: PALETTE.slateLight },
+              endLabel: {
+                show: true,
+                distance: compact ? 7 : 10,
+                formatter: fmtEndRoi("raw_ema", "EMA"),
+                backgroundColor: "rgba(255, 255, 255, 0.94)",
+                borderRadius: 3,
+                padding: [1, 4],
+                color: PALETTE.slate,
+                fontSize: compact ? 8.5 : 9.5,
+                fontWeight: 600,
+                fontFamily: FONT_FAMILY,
+              },
+              labelLayout: { moveOverlap: "shiftY" },
+            },
           ],
         },
         true
       );
     }
 
-    // 2. 4-Strategy Bar Benchmark
+    // 2. 4-Strategy Bar Benchmark (Direct % value labels on EVERY bar — zero dropped labels)
     const barCh = getOrInitChart("btBarChart");
     if (barCh) {
       const b = charts.bar_benchmark;
+      const allBarVals = [
+        ...(b.win_rate_pct || []),
+        ...(b.false_avoided_pct || []),
+        ...(b.net_return_pct || []),
+      ].map((v) => parseNumOrDefault(v, 0));
+      const maxVal = Math.max(20, ...allBarVals);
+      const minVal = Math.min(0, ...allBarVals);
+      const yStep = 20;
+      const yMax = Math.ceil((maxVal + 14) / yStep) * yStep;
+      const yMin = minVal < 0 ? Math.floor((minVal - 14) / yStep) * yStep : 0;
+
+      const mapBarValues = (arr, showSign = false) =>
+        (arr || []).map((raw) => {
+          const v = parseNumOrDefault(raw, 0);
+          const sign = showSign && v > 0 ? "+" : "";
+          return {
+            value: v,
+            itemStyle: { borderRadius: v < 0 ? [0, 0, 3, 3] : [3, 3, 0, 0] },
+            label: {
+              show: true,
+              position: v < 0 ? "bottom" : "top",
+              distance: 4,
+              formatter: `${sign}${v.toFixed(compact ? 0 : 1)}%`,
+              fontSize: compact ? 8.5 : 9.5,
+              fontWeight: 600,
+              fontFamily: FONT_FAMILY,
+              color: v < 0 ? PALETTE.bear : PALETTE.textPrimary,
+              backgroundColor: "rgba(255, 255, 255, 0.85)",
+              borderRadius: 2,
+              padding: [0, 2],
+            },
+          };
+        });
+      const hasNeg = minVal < 0;
+
       barCh.setOption(
         {
           animationDuration: 300,
@@ -778,69 +1244,148 @@
             axisPointer: { type: "shadow" },
             backgroundColor: "#FFFFFF",
             borderColor: PALETTE.axisLine,
-            valueFormatter: (v) => `${Number(v || 0).toFixed(1)}%`,
+            valueFormatter: (v) => `${parseNumOrDefault(v, 0).toFixed(1)}%`,
           },
           legend: {
             bottom: 2,
             itemGap: compact ? 8 : 14,
-            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 11.5, color: PALETTE.textSecondary },
+            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10 : 11.5, color: PALETTE.textSecondary },
           },
-          grid: { left: compact ? 40 : 46, right: compact ? 10 : 16, top: 14, bottom: compact ? 68 : 48 },
+          grid: { left: compact ? 42 : 52, right: compact ? 10 : 18, top: 40, bottom: compact ? 64 : 46 },
           xAxis: {
             type: "category",
             data: ["Raw EMA", "CDC Only", "RSI 30/70", "Radar Pro"],
             axisLine: { lineStyle: { color: PALETTE.axisLine } },
-            axisLabel: { fontSize: compact ? 10.5 : 11.5, fontWeight: 600, color: PALETTE.textPrimary, interval: 0 },
+            axisLabel: { fontSize: compact ? 10 : 11.5, fontWeight: 600, color: PALETTE.textPrimary, interval: 0 },
           },
           yAxis: {
+            name: "อัตรา (%)",
+            nameLocation: "end",
+            nameGap: 12,
+            nameTextStyle: { fontSize: compact ? 9.5 : 10.5, fontWeight: 600, color: PALETTE.textSecondary, fontFamily: FONT_FAMILY },
             type: "value",
-            axisLabel: { fontSize: compact ? 10 : 11, color: PALETTE.textSecondary, formatter: "{value}%" },
+            min: yMin,
+            max: yMax,
+            interval: yStep,
+            axisLabel: { fontSize: compact ? 9.5 : 11, color: PALETTE.textSecondary, formatter: "{value}%" },
             splitLine: { lineStyle: { color: PALETTE.gridLine } },
           },
           series: [
-            { name: "Win Rate", type: "bar", data: b.win_rate_pct, barMaxWidth: compact ? 13 : 20, itemStyle: { borderRadius: [3, 3, 0, 0] } },
-            { name: "กรองหลอก", type: "bar", data: b.false_avoided_pct, barMaxWidth: compact ? 13 : 20, itemStyle: { borderRadius: [3, 3, 0, 0] } },
-            { name: "Return สุทธิ", type: "bar", data: b.net_return_pct, barMaxWidth: compact ? 13 : 20, itemStyle: { borderRadius: [3, 3, 0, 0] } },
+            {
+              name: "Win Rate",
+              type: "bar",
+              data: mapBarValues(b.win_rate_pct, false),
+              barGap: compact ? "22%" : "28%",
+              barCategoryGap: compact ? "22%" : "26%",
+              barMaxWidth: compact ? 14 : 22,
+              labelLayout: { moveOverlap: "shiftY" },
+            },
+            {
+              name: "กรองหลอก",
+              type: "bar",
+              data: mapBarValues(b.false_avoided_pct, false),
+              barGap: compact ? "22%" : "28%",
+              barCategoryGap: compact ? "22%" : "26%",
+              barMaxWidth: compact ? 14 : 22,
+              labelLayout: { moveOverlap: "shiftY" },
+            },
+            {
+              name: "Return สุทธิ",
+              type: "bar",
+              data: mapBarValues(b.net_return_pct, true),
+              barGap: compact ? "22%" : "28%",
+              barCategoryGap: compact ? "22%" : "26%",
+              barMaxWidth: compact ? 14 : 22,
+              labelLayout: { moveOverlap: "shiftY" },
+              ...(hasNeg
+                ? {
+                    markLine: {
+                      silent: true,
+                      symbol: "none",
+                      lineStyle: { color: "#94A3B8", width: 1, type: "solid" },
+                      label: { show: false },
+                      data: [{ yAxis: 0 }],
+                    },
+                  }
+                : {}),
+            },
           ],
         },
         true
       );
     }
 
-    // 3. Signal Quality Attribution Donut
+    // 3. Signal Quality Attribution Donut (Category + Exact Value/% + Bold Center Summary)
     const donutCh = getOrInitChart("btDonutChart");
     if (donutCh) {
       const dData = charts.donut_attribution || [];
+      const totalDonut = dData.reduce((acc, x) => acc + parseNumOrDefault(x.value, 0), 0);
+      const avoidedPct = parseNumOrDefault(data.winner?.false_avoided_pct, 0);
+
       donutCh.setOption(
         {
           animationDuration: 300,
           textStyle: { fontFamily: FONT_FAMILY, color: PALETTE.textSecondary },
           color: dData.map((x) => x.color),
-          tooltip: { trigger: "item", confine: true, formatter: "{b}: <b>{c}</b> ({d}%)", backgroundColor: "#FFFFFF", borderColor: PALETTE.axisLine },
+          title: {
+            text: `${avoidedPct.toFixed(1)}%`,
+            subtext: `กรองหลอก\nรวม ${totalDonut} สัญญาณ`,
+            left: "center",
+            top: compact ? "31%" : "34%",
+            itemGap: 2,
+            textStyle: {
+              fontFamily: FONT_FAMILY,
+              fontSize: compact ? 16 : 20,
+              fontWeight: 700,
+              color: PALETTE.textPrimary,
+            },
+            subtextStyle: {
+              fontFamily: FONT_FAMILY,
+              fontSize: compact ? 9.5 : 10.5,
+              fontWeight: 500,
+              color: PALETTE.textSecondary,
+              lineHeight: 14,
+            },
+          },
+          tooltip: {
+            trigger: "item",
+            confine: true,
+            formatter: "{b}: <b>{c}</b> ({d}%)",
+            backgroundColor: "#FFFFFF",
+            borderColor: PALETTE.axisLine,
+          },
           legend: {
             bottom: 2,
             icon: "circle",
             itemWidth: 8,
             itemHeight: 8,
             itemGap: compact ? 6 : 12,
-            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 11.5, color: PALETTE.textSecondary },
+            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10 : 11.5, color: PALETTE.textSecondary },
           },
           series: [
             {
               name: "Signal Quality",
               type: "pie",
-              radius: compact ? ["38%", "58%"] : ["46%", "68%"],
-              center: ["50%", compact ? "38%" : "42%"],
+              radius: compact ? ["41%", "56%"] : ["46%", "64%"],
+              center: ["50%", compact ? "40%" : "44%"],
               avoidLabelOverlap: true,
               itemStyle: { borderRadius: 4, borderColor: "#FFFFFF", borderWidth: 2 },
               label: {
                 show: true,
-                formatter: (p) => (p.value > 0 ? `${p.percent}%` : ""),
-                fontSize: compact ? 10.5 : 11.5,
+                formatter: (p) => (p.value > 0 ? `${p.name}\n${p.value} (${Number(p.percent).toFixed(1)}%)` : ""),
+                fontSize: compact ? 9.5 : 11,
                 fontWeight: 600,
+                lineHeight: compact ? 13 : 15,
                 color: PALETTE.textPrimary,
+                fontFamily: FONT_FAMILY,
               },
-              labelLine: { length: compact ? 7 : 10, length2: compact ? 5 : 8 },
+              labelLine: {
+                show: true,
+                length: compact ? 7 : 12,
+                length2: compact ? 6 : 10,
+                smooth: 0.15,
+              },
+              labelLayout: { hideOverlap: true },
               data: dData.map((x) => ({ name: x.name, value: x.value })),
             },
           ],
@@ -849,40 +1394,64 @@
       );
     }
 
-    // 4. Active Signal Trigger Rule Pie
+    // 4. Active Signal Trigger Rule Pie (Category + Exact Value/% + Zero Truncation on Mobile)
     const pieCh = getOrInitChart("btPieChart");
     if (pieCh) {
       const pData = charts.pie_triggers || [];
+      const compactPieLabel = (name) => {
+        if (!compact) return name;
+        const raw = String(name || "");
+        if (raw.includes("Oversold")) return "RSI Oversold";
+        if (raw.startsWith("Volume")) return raw.replace("Volume", "Vol");
+        return raw;
+      };
       pieCh.setOption(
         {
           animationDuration: 300,
           textStyle: { fontFamily: FONT_FAMILY, color: PALETTE.textSecondary },
           color: pData.map((x) => x.color),
-          tooltip: { trigger: "item", confine: true, formatter: "{b}: <b>{c}</b> ({d}%)", backgroundColor: "#FFFFFF", borderColor: PALETTE.axisLine },
+          tooltip: {
+            trigger: "item",
+            confine: true,
+            formatter: "{b}: <b>{c}</b> ({d}%)",
+            backgroundColor: "#FFFFFF",
+            borderColor: PALETTE.axisLine,
+          },
           legend: {
             bottom: 2,
             icon: "circle",
             itemWidth: 8,
             itemHeight: 8,
             itemGap: compact ? 6 : 12,
-            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10.5 : 11.5, color: PALETTE.textSecondary },
+            textStyle: { fontFamily: FONT_FAMILY, fontSize: compact ? 10 : 11.5, color: PALETTE.textSecondary },
           },
           series: [
             {
               name: "Trigger Rule",
               type: "pie",
-              radius: compact ? "52%" : "64%",
-              center: ["50%", compact ? "37%" : "42%"],
+              radius: compact ? "42%" : "58%",
+              center: ["50%", compact ? "41%" : "44%"],
               avoidLabelOverlap: true,
               itemStyle: { borderRadius: 4, borderColor: "#FFFFFF", borderWidth: 2 },
               label: {
                 show: true,
-                formatter: (p) => (p.value > 0 ? `${p.percent}%` : ""),
-                fontSize: compact ? 10.5 : 11.5,
+                formatter: (p) => {
+                  if (!(p.value > 0)) return "";
+                  return `${compactPieLabel(p.name)}\n${p.value} (${Number(p.percent).toFixed(1)}%)`;
+                },
+                fontSize: compact ? 9.5 : 11,
                 fontWeight: 600,
+                lineHeight: compact ? 13 : 15,
                 color: PALETTE.textPrimary,
+                fontFamily: FONT_FAMILY,
               },
-              labelLine: { length: compact ? 7 : 10, length2: compact ? 5 : 8 },
+              labelLine: {
+                show: true,
+                length: compact ? 6 : 12,
+                length2: compact ? 6 : 10,
+                smooth: 0.15,
+              },
+              labelLayout: { hideOverlap: true },
               data: pData.map((x) => ({ name: x.name, value: x.value })),
             },
           ],
@@ -891,12 +1460,25 @@
       );
     }
 
-    // 5. 7x24 Thailand Time Heatmap
+    // 5. 7x24 Thailand Time Heatmap (Direct numeric cell labels + Auto High-Contrast Ink + Axis Titles)
     const hmCh = getOrInitChart("btHeatmapChart");
     if (hmCh) {
       const hm = charts.heatmap_th_time;
       const bw = hm.best_window || {};
       $("btBestWindowPill").textContent = `ช่วงเด่น: วัน${bw.day_th || "พ."} ${String(bw.hour ?? 21).padStart(2, "0")}:00 น. (${bw.win_rate ?? 0}%)`;
+
+      const heatmapItems = (hm.cells || []).map((cell) => {
+        const [hrIdx, dayIdx, wr, cnt] = cell;
+        const wrNum = parseNumOrDefault(wr, 0);
+        const showCell = !compact || hrIdx % 2 === 0 || wrNum >= 65;
+        return {
+          value: [hrIdx, dayIdx, wrNum, cnt],
+          label: {
+            show: showCell,
+            color: wrNum >= 56 ? "#FFFFFF" : "#111827",
+          },
+        };
+      });
 
       hmCh.setOption(
         {
@@ -912,20 +1494,28 @@
               return `<b>วัน${hm.days_th[dayIdx]} ${hm.hours[hrIdx]} น. (ICT)</b><br/>Win-Rate: <b>${wr}%</b> · สัญญาณ: ${cnt}`;
             },
           },
-          grid: { left: compact ? 32 : 42, right: compact ? 8 : 16, top: 10, bottom: compact ? 54 : 48 },
+          grid: { left: compact ? 36 : 52, right: compact ? 8 : 18, top: 24, bottom: compact ? 74 : 66 },
           xAxis: {
+            name: "ชั่วโมง (เวลาไทย UTC+7)",
+            nameLocation: "middle",
+            nameGap: compact ? 22 : 24,
+            nameTextStyle: { fontSize: compact ? 9.5 : 10.5, fontWeight: 600, color: PALETTE.textSecondary, fontFamily: FONT_FAMILY },
             type: "category",
             data: hm.hours,
             splitArea: { show: false },
             axisLine: { lineStyle: { color: PALETTE.axisLine } },
-            axisLabel: { fontSize: compact ? 9.5 : 10.5, color: PALETTE.textSecondary, interval: compact ? 3 : 0 },
+            axisLabel: { fontSize: compact ? 9 : 10.5, color: PALETTE.textSecondary, interval: compact ? 3 : 0 },
           },
           yAxis: {
+            name: "วัน",
+            nameLocation: "end",
+            nameGap: 8,
+            nameTextStyle: { fontSize: compact ? 9.5 : 10.5, fontWeight: 600, color: PALETTE.textSecondary, fontFamily: FONT_FAMILY },
             type: "category",
             data: hm.days_th,
             splitArea: { show: false },
             axisLine: { lineStyle: { color: PALETTE.axisLine } },
-            axisLabel: { fontSize: compact ? 10.5 : 11.5, fontWeight: 600, color: PALETTE.textPrimary },
+            axisLabel: { fontSize: compact ? 10 : 11.5, fontWeight: 600, color: PALETTE.textPrimary },
           },
           visualMap: {
             dimension: 2,
@@ -934,21 +1524,29 @@
             calculable: false,
             orient: "horizontal",
             left: "center",
-            bottom: 4,
+            bottom: 2,
             itemWidth: compact ? 10 : 12,
-            itemHeight: compact ? 80 : 120,
+            itemHeight: compact ? 90 : 140,
             inRange: {
               color: ["#F8FAFC", "#E2E8F0", "#CBD5E1", "#93C5FD", "#3B82F6", "#047857"],
             },
-            text: ["สูง", "ต่ำ"],
-            textStyle: { fontSize: compact ? 10 : 11, color: PALETTE.textSecondary, fontFamily: FONT_FAMILY },
+            text: ["สูง 80%", "ต่ำ 20%"],
+            textStyle: { fontSize: compact ? 9.5 : 11, color: PALETTE.textSecondary, fontFamily: FONT_FAMILY },
           },
           series: [
             {
               name: "Win-Rate %",
               type: "heatmap",
-              data: hm.cells,
+              data: heatmapItems,
               itemStyle: { borderColor: "#FFFFFF", borderWidth: 1.5, borderRadius: 2 },
+              label: {
+                show: true,
+                formatter: (p) => `${Math.round(parseNumOrDefault(p.value?.[2], 0))}`,
+                fontSize: compact ? 8 : 9.5,
+                fontWeight: 600,
+                fontFamily: FONT_FAMILY,
+              },
+              labelLayout: { hideOverlap: true },
             },
           ],
         },
@@ -986,10 +1584,10 @@
             <td>${escapeHtml(a.timeframe)}</td>
             <td><span class="verdict-pill ${verdictClass(a.signal_type)}">${escapeHtml(a.signal_type)}</span></td>
             <td><span class="zone-pill zone-${escapeHtml(a.cdc_zone)}">${escapeHtml(a.cdc_zone)}</span></td>
-            <td class="text-right num">${fmtPrice(a.price)}</td>
-            <td class="text-right num">${Number(a.rsi).toFixed(1)}</td>
-            <td class="text-right num">${Number(a.volume_ratio).toFixed(2)}x</td>
-            <td class="text-right num"><strong>${Number(a.radar_score).toFixed(1)}</strong></td>
+            <td class="text-right num">${fmtPrice(a.price, a.quote_currency || "USDT")}</td>
+            <td class="text-right num">${parseNumOrDefault(a.rsi, 50).toFixed(1)}</td>
+            <td class="text-right num">${parseNumOrDefault(a.volume_ratio, 1).toFixed(2)}x</td>
+            <td class="text-right num"><strong>${parseNumOrDefault(a.radar_score, 50).toFixed(1)}</strong></td>
             <td><span class="meta-tag">${escapeHtml(a.channels)}</span> <small class="muted-note">${escapeHtml(a.delivery_status)}</small></td>
             <td style="white-space:normal;min-width:240px;font-size:12px;color:#374151">${escapeHtml(a.message)}</td>
           </tr>
@@ -1074,15 +1672,21 @@
   }
 
   async function saveSettings() {
+    const rsiOs = parseNumOrDefault($("setRsiOversold").value, 30);
+    const rsiOb = parseNumOrDefault($("setRsiOverbought").value, 70);
+    if (rsiOs >= rsiOb) {
+      showToast("ค่า RSI Oversold ต้องน้อยกว่า RSI Overbought");
+      return;
+    }
     const body = {
       timeframe: $("setTimeframe").value,
       exchange: $("setExchange").value,
-      scan_interval_sec: parseInt($("setScanInterval").value, 10),
-      rsi_oversold: parseFloat($("setRsiOversold").value),
-      rsi_overbought: parseFloat($("setRsiOverbought").value),
-      volume_spike_threshold: parseFloat($("setVolSpike").value),
-      min_alert_score: parseFloat($("setMinScore").value),
-      cooldown_minutes: parseInt($("setCooldown").value, 10),
+      scan_interval_sec: Math.round(parseNumOrDefault($("setScanInterval").value, 60)),
+      rsi_oversold: rsiOs,
+      rsi_overbought: rsiOb,
+      volume_spike_threshold: parseNumOrDefault($("setVolSpike").value, 1.8),
+      min_alert_score: parseNumOrDefault($("setMinScore").value, 72),
+      cooldown_minutes: Math.round(parseNumOrDefault($("setCooldown").value, 30)),
       dry_run_alerts: $("setDryRun").checked,
       require_ema200_filter: $("setRequireEma200")?.checked ?? true,
       alert_on_strong_buy: $("setAlertStrongBuy").checked,
@@ -1103,6 +1707,7 @@
       const updated = await apiJson("/api/settings", { method: "PUT", body: JSON.stringify(body) });
       state.settings = updated;
       state.timeframe = updated.timeframe;
+      state.backtestData = null; // Ensure Backtest tab reflects updated RSI / Volume settings
       $("setTgToken").value = updated.telegram_bot_token || "";
       $("setDiscordUrl").value = updated.discord_webhook_url || "";
       $("setWebhookUrl").value = updated.generic_webhook_url || "";
@@ -1259,6 +1864,11 @@
       if (btn) btn.disabled = true;
       try {
         await loadScan(state.timeframe);
+        if (state.activeTab === "inspector") {
+          await loadCoinInspector(state.selectedSymbol, $("inspectorTfSelect")?.value || state.timeframe);
+        } else if (state.activeTab === "alerts") {
+          await loadAlerts();
+        }
         showToast("อัปเดตข้อมูลสแกนแล้ว");
       } finally {
         if (btn) btn.disabled = false;

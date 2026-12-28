@@ -423,6 +423,15 @@ def analyze_ohlcv(
     lows = np.array([float(c["low"]) for c in candles], dtype=np.float64)
     volumes = np.array([float(c["volume"]) for c in candles], dtype=np.float64)
 
+    # Guard against NaN/Inf/non-positive glitches from external exchange feeds
+    valid_close = closes[np.isfinite(closes) & (closes > 0.0)]
+    fallback_close = float(valid_close[-1]) if len(valid_close) else 1.0
+    closes = np.where(np.isfinite(closes) & (closes > 0.0), closes, fallback_close)
+    opens = np.where(np.isfinite(opens) & (opens > 0.0), opens, closes)
+    highs = np.where(np.isfinite(highs) & (highs > 0.0), highs, np.maximum(opens, closes))
+    lows = np.where(np.isfinite(lows) & (lows > 0.0), lows, np.minimum(opens, closes))
+    volumes = np.where(np.isfinite(volumes) & (volumes >= 0.0), volumes, 0.0)
+
     cdc = compute_cdc_action_zone(closes, fast_period=12, slow_period=26)
     ema50 = compute_ema(closes, 50)
     ema200 = compute_ema(closes, 200)

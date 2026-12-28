@@ -101,12 +101,13 @@ def _simulate_strategy(
                 pnl = proceeds - cost
                 pnl_pct = (proceeds / cost - 1.0) * 100.0 if cost > 0 else 0.0
                 cash = proceeds
+                p_dec_trade = 8 if entry_price < 0.01 else 6
                 trades.append(
                     {
                         "entry_idx": entry_idx,
                         "exit_idx": i,
-                        "entry_price": round(entry_price, 6),
-                        "exit_price": round(exit_exec_price, 6),
+                        "entry_price": round(entry_price, p_dec_trade),
+                        "exit_price": round(exit_exec_price, p_dec_trade),
                         "pnl": round(pnl, 2),
                         "pnl_pct": round(pnl_pct, 2),
                         "reason": exit_reason,
@@ -138,12 +139,13 @@ def _simulate_strategy(
         pnl_pct = (proceeds / cost - 1.0) * 100.0 if cost > 0 else 0.0
         cash = proceeds
         equity[-1] = cash
+        p_dec_trade = 8 if entry_price < 0.01 else 6
         trades.append(
             {
                 "entry_idx": entry_idx,
                 "exit_idx": n - 1,
-                "entry_price": round(entry_price, 6),
-                "exit_price": round(final_price, 6),
+                "entry_price": round(entry_price, p_dec_trade),
+                "exit_price": round(final_price, p_dec_trade),
                 "pnl": round(pnl, 2),
                 "pnl_pct": round(pnl_pct, 2),
                 "reason": "END_OF_WINDOW",
@@ -523,12 +525,14 @@ def run_180d_backtest(
         for t in res_radar["trades"]
         if t["exit_idx"] >= tail_start
     ]
+    ref_p = float(closes[-1]) if n else 1.0
+    p_dec = 8 if ref_p < 0.001 else (4 if ref_p < 10.0 else 2)
     price_preview = {
         "timestamps": time_isos[tail_start:],
-        "close": [round(float(x), 4) for x in closes[tail_start:]],
-        "ema12": [round(float(x), 4) for x in fast[tail_start:]],
-        "ema26": [round(float(x), 4) for x in slow[tail_start:]],
-        "ema200": [round(float(x), 4) for x in ema200[tail_start:]],
+        "close": [round(float(x), p_dec) for x in closes[tail_start:]],
+        "ema12": [round(float(x), p_dec) for x in fast[tail_start:]],
+        "ema26": [round(float(x), p_dec) for x in slow[tail_start:]],
+        "ema200": [round(float(x), p_dec) for x in ema200[tail_start:]],
         "cdc_zones": zones[tail_start:],
         "rsi": [round(float(x), 1) for x in rsi[tail_start:]],
         "volume_ratio": [round(float(x), 2) for x in vol_ratio[tail_start:]],

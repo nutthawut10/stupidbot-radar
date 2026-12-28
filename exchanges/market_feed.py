@@ -7,6 +7,7 @@ backtesting ALWAYS work cleanly even offline or rate-limited.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -22,8 +23,13 @@ from data.market_data import (
     normalize_symbol,
 )
 
-BINANCE_KLINES_URL = "https://api.binance.com/api/v3/klines"
+BINANCE_KLINES_URLS = (
+    "https://api.binance.com/api/v3/klines",
+    "https://data-api.binance.vision/api/v3/klines",
+)
+BINANCE_KLINES_URL = BINANCE_KLINES_URLS[0]
 BITKUB_HISTORY_URL = "https://api.bitkub.com/tradingview/history"
+MAX_LIVE_STALE_SEC = 14 * 86400  # Reject delisted/halted pairs frozen >14 days in the past
 
 BITKUB_RESOLUTION_MAP = {
     "15m": "15",
@@ -169,40 +175,69 @@ class MarketFeed:
     ) -> Optional[List[Dict[str, Any]]]:
         pair = f"{symbol}USDT"
         params = {"symbol": pair, "interval": timeframe, "limit": limit}
-        try:
-            if client is not None:
-                resp = await client.get(BINANCE_KLINES_URL, params=params)
-            else:
-                async with httpx.AsyncClient(timeout=self.timeout_sec) as own_client:
-                    resp = await own_client.get(BINANCE_KLINES_URL, params=params)
-            if resp.status_code in (418, 429):
-                self._record_net_failure(rate_limited=True)
-                return None
-            if resp.status_code != 200:
-                return None
-            raw = resp.json()
-            if not isinstance(raw, list) or len(raw) < 60:
-                return None
-            self._record_net_success()
-            candles: List[Dict[str, Any]] = []
-            for row in raw:
-                ts_ms = int(row[0])
-                dt_th = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).astimezone(THAILAND_TZ)
-                candles.append(
-                    {
-                        "timestamp": ts_ms,
-                        "time_iso": dt_th.strftime("%Y-%m-%d %H:%M"),
-                        "open": float(row[1]),
-                        "high": float(row[2]),
-                        "low": float(row[3]),
-                        "close": float(row[4]),
-                        "volume": float(row[5]),
-                    }
-                )
-            return candles
-        except (httpx.HTTPError, ValueError, KeyError, OSError):
+        last_failed_net = False
+
+        for url in BINANCE_KLINES_URLS:
+            try:
+                if client is not None:
+                    resp = await client.get(url, params=params)
+                else:
+                    async with httpx.AsyncClient(timeout=self.timeout_sec) as own_client:
+                        resp = await own_client.get(url, params=params)
+                if resp.status_code in (418, 429):
+                    self._record_net_failure(rate_limited=True)
+                    continue
+                if resp.status_code == 451:
+                    # Region geo-block on primary endpoint -> try public data-api mirror
+                    continue
+                if resp.status_code != 200:
+                    return None
+                raw = resp.json()
+                if not isinstance(raw, list) or len(raw) < 60:
+                    return None
+                candles: List[Dict[str, Any]] = []
+                for row in raw:
+                    if not isinstance(row, (list, tuple)) or len(row) < 6:
+                        continue
+                    ts_ms = int(row[0])
+                    o, h, l, c, v = float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
+                    if not (
+                        math.isfinite(o)
+                        and math.isfinite(h)
+                        and math.isfinite(l)
+                        and math.isfinite(c)
+                        and math.isfinite(v)
+                        and c > 0.0
+                        and v >= 0.0
+                    ):
+                        continue
+                    dt_th = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).astimezone(THAILAND_TZ)
+                    candles.append(
+                        {
+                            "timestamp": ts_ms,
+                            "time_iso": dt_th.strftime("%Y-%m-%d %H:%M"),
+                            "open": o,
+                            "high": h,
+                            "low": l,
+                            "close": c,
+                            "volume": v,
+                        }
+                    )
+                if len(candles) < 60:
+                    return None
+                # Reject delisted/halted pairs whose latest candle is frozen far in the past
+                latest_sec = candles[-1]["timestamp"] / 1000.0
+                if (time.time() - latest_sec) > MAX_LIVE_STALE_SEC:
+                    return None
+                self._record_net_success()
+                return candles
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
+                last_failed_net = True
+                continue
+
+        if last_failed_net:
             self._record_net_failure(rate_limited=False)
-            return None
+        return None
 
     async def _fetch_bitkub(
         self,
@@ -238,7 +273,6 @@ class MarketFeed:
             ts_list = data.get("t", [])
             if len(ts_list) < 60:
                 return None
-            self._record_net_success()
             candles: List[Dict[str, Any]] = []
             for t_s, o, h, l, c, v in zip(
                 ts_list[-limit:],
@@ -248,20 +282,34 @@ class MarketFeed:
                 data.get("c", [])[-limit:],
                 data.get("v", [])[-limit:],
             ):
+                fo, fh, fl, fc, fv = float(o), float(h), float(l), float(c), float(v)
+                if not (
+                    math.isfinite(fo)
+                    and math.isfinite(fh)
+                    and math.isfinite(fl)
+                    and math.isfinite(fc)
+                    and math.isfinite(fv)
+                    and fc > 0.0
+                    and fv >= 0.0
+                ):
+                    continue
                 ts_ms = int(t_s) * 1000
                 dt_th = datetime.fromtimestamp(int(t_s), tz=timezone.utc).astimezone(THAILAND_TZ)
                 candles.append(
                     {
                         "timestamp": ts_ms,
                         "time_iso": dt_th.strftime("%Y-%m-%d %H:%M"),
-                        "open": float(o),
-                        "high": float(h),
-                        "low": float(l),
-                        "close": float(c),
-                        "volume": float(v),
+                        "open": fo,
+                        "high": fh,
+                        "low": fl,
+                        "close": fc,
+                        "volume": fv,
                     }
                 )
+            if len(candles) < 60:
+                return None
+            self._record_net_success()
             return candles
-        except (httpx.HTTPError, ValueError, KeyError, OSError):
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
             self._record_net_failure(rate_limited=False)
             return None

@@ -1,5 +1,5 @@
 """
-Comprehensive Automated Test Suite for StupidBot Radar v1.0.0.
+Comprehensive Automated Test Suite for StupidBot Radar v1.1.0.
 
 Covers:
   - Exact CDC Action Zone V3 6-zone classification & Fresh Buy/Sell flip detection
@@ -380,6 +380,7 @@ def test_fastapi_rest_endpoints_full_coverage(tmp_path: Path):
         h = client.get("/api/health")
         assert h.status_code == 200
         assert h.json()["status"] == "ok"
+        assert h.json()["version"] == "1.1.0"
 
         # Scan & Coin Inspector
         sc = client.get("/api/scan?timeframe=1h&offline=true")
@@ -762,11 +763,219 @@ def test_backtest_dynamic_vol_label_and_local_bundled_assets(tmp_path: Path):
             "/static/fonts/Prompt-Medium.ttf",
             "/static/fonts/Prompt-SemiBold.ttf",
             "/static/fonts/Prompt-Bold.ttf",
+            "/static/fonts/Prompt-ExtraBold.ttf",
+            "/static/fonts/Prompt-Black.ttf",
             "/static/vendor/echarts.min.js",
+            "/brand/stupidbot-logo.ico",
         ):
             resp = client.get(asset)
             assert resp.status_code == 200, f"Missing bundled static asset: {asset}"
             assert len(resp.content) > 10000
+
+
+# ---------------------------------------------------------------------------
+# 10. v1.1.0 Security Hardening, NaN/Inf 422, SSRF, Micro-Cap & Packaging
+# ---------------------------------------------------------------------------
+def test_nan_and_infinity_return_clean_422_never_500(tmp_path: Path):
+    app = create_app(db_path=tmp_path / "nan_guard.db", prefer_offline=True)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        # GET /api/backtest with NaN / Infinity query parameters -> clean 422
+        for bad_qs in (
+            "/api/backtest?symbol=BTC&volume_spike_threshold=NaN",
+            "/api/backtest?symbol=BTC&rsi_oversold=Infinity",
+            "/api/backtest?symbol=BTC&rsi_overbought=-Infinity",
+        ):
+            r = client.get(bad_qs)
+            assert r.status_code == 422, f"Expected 422 for {bad_qs}, got {r.status_code}"
+            assert "detail" in r.json()
+
+        # POST /api/backtest with raw non-standard JSON NaN / Infinity -> clean 422 (NOT 500!)
+        for raw_body in (
+            '{"symbol": "BTC", "volume_spike_threshold": NaN}',
+            '{"symbol": "BTC", "rsi_oversold": Infinity}',
+            '{"symbol": "BTC", "rsi_overbought": -Infinity}',
+        ):
+            r = client.post(
+                "/api/backtest",
+                content=raw_body,
+                headers={"Content-Type": "application/json"},
+            )
+            assert r.status_code == 422, f"Expected 422 for {raw_body}, got {r.status_code}"
+            assert "detail" in r.json()
+
+        # PUT /api/settings with raw NaN / Infinity -> clean 422 (NOT 500!)
+        for raw_body in (
+            '{"volume_spike_threshold": NaN}',
+            '{"min_alert_score": Infinity}',
+            '{"rsi_oversold": -Infinity}',
+        ):
+            r = client.put(
+                "/api/settings",
+                content=raw_body,
+                headers={"Content-Type": "application/json"},
+            )
+            assert r.status_code == 422, f"Expected 422 for {raw_body}, got {r.status_code}"
+            assert "detail" in r.json()
+
+
+def test_ssrf_webhook_protection_and_telegram_token_guard(tmp_path: Path):
+    from engine.notifier import validate_telegram_bot_token, validate_webhook_url
+
+    blocked_urls = [
+        "http://127.0.0.1:8000/api/health",
+        "http://localhost:8000/hook",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/internal",
+        "http://192.168.0.35:8765/run",
+        "http://172.16.0.10/hook",
+        "http://[::1]:8000/hook",
+        "http://[::ffff:127.0.0.1]/hook",
+        "http://0.0.0.0:8000/hook",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://mybox.local/webhook",
+        "http://2130706433/hook",  # decimal IPv4 for 127.0.0.1
+        "https://user:pass@hooks.example.com/radar",
+        "file:///etc/passwd",
+        "ftp://evil.example/hook",
+    ]
+    for bad in blocked_urls:
+        ok, err = validate_webhook_url(bad, resolve_dns=False)
+        assert ok is False, f"SSRF URL should have been blocked: {bad}"
+        assert err
+
+    # Legitimate public webhooks pass validation
+    ok_dc, _ = validate_webhook_url("https://discord.com/api/webhooks/123456/abcdef", resolve_dns=False)
+    ok_n8n, _ = validate_webhook_url("https://n8n.example.com/webhook/radar", resolve_dns=False)
+    assert ok_dc is True and ok_n8n is True
+
+    # Telegram token path-injection guard
+    assert validate_telegram_bot_token("123456789:AAH_valid-Token_123")[0] is True
+    assert validate_telegram_bot_token("123456:../../admin")[0] is False
+    assert validate_telegram_bot_token("123456:abc?evil=1")[0] is False
+
+    # Settings API rejects SSRF URLs & bad Telegram tokens with HTTP 400
+    app = create_app(db_path=tmp_path / "ssrf_api.db", prefer_offline=True)
+    with TestClient(app) as client:
+        assert client.put("/api/settings", json={"generic_webhook_url": "http://127.0.0.1:8000/x"}).status_code == 400
+        assert client.put("/api/settings", json={"discord_webhook_url": "http://169.254.169.254/latest"}).status_code == 400
+        assert client.put("/api/settings", json={"telegram_bot_token": "123/../../etc"}).status_code == 400
+        # Zero cooldown is preserved cleanly (never overwritten by falsy default)
+        r0 = client.put("/api/settings", json={"cooldown_minutes": 0})
+        assert r0.status_code == 200
+        assert r0.json()["cooldown_minutes"] == 0
+
+
+def test_csv_formula_injection_whitespace_and_tab_variants(tmp_path: Path):
+    db = RadarDatabase(db_path=tmp_path / "csv_inj.db")
+    payloads = [
+        "=CMD|' /C calc'!A0",
+        "+2+3",
+        "-2+3",
+        "@SUM(1+1)",
+        "\t=HYPERLINK(\"http://evil\")",
+        "  =1+1",
+        "\r+1+1",
+    ]
+    for msg in payloads:
+        db.log_alert(
+            symbol="BTC",
+            timeframe="1h",
+            signal_type="STRONG BUY",
+            cdc_zone="GREEN",
+            price=90000.0,
+            rsi=60.0,
+            volume_ratio=2.0,
+            radar_score=80.0,
+            message=msg,
+            channels="dry_run",
+            delivery_status="SIMULATED",
+            payload={"quote_currency": "THB"},
+        )
+    alerts = db.list_alerts(limit=10)
+    assert alerts[0]["quote_currency"] == "THB"
+
+    csv_text = db.export_alerts_csv()
+    for token in ("'=CMD", "'+2+3", "'-2+3", "'@SUM", "'\t=HYPERLINK", "'  =1+1"):
+        assert token in csv_text
+
+
+def test_microcap_pepe_backtest_precision_and_nan_ohlcv_safety():
+    bt = run_180d_backtest(symbol="PEPE")
+    preview = bt["charts"]["price_cdc"]
+    assert all(p > 0.0 for p in preview["close"]), "PEPE preview closes must not round to 0.0!"
+    assert all(p > 0.0 for p in preview["ema200"])
+
+    # NaN / Inf glitch in live candle must never leak NaN into indicator output
+    candles = generate_ohlcv_series("BTC", timeframe="1h", bars=80, for_backtest=False)
+    dirty = [dict(c) for c in candles]
+    dirty[10]["close"] = float("nan")
+    dirty[11]["volume"] = float("inf")
+    analysis = analyze_ohlcv(dirty, timeframe="1h")
+    assert np.isfinite(analysis["latest"]["price"])
+    assert np.isfinite(analysis["latest"]["rsi"])
+    assert np.isfinite(analysis["latest"]["volume_ratio"])
+    assert np.isfinite(analysis["latest"]["radar_score"])
+
+
+def test_launcher_v110_hardening_and_build_packaging_specs(monkeypatch, tmp_path: Path):
+    import build_exe
+
+    # Strict 127.0.0.1 enforcement unless STUPIDBOT_ALLOW_EXTERNAL_BIND=1
+    monkeypatch.delenv("STUPIDBOT_ALLOW_EXTERNAL_BIND", raising=False)
+    assert launcher._enforce_safe_bind_host("0.0.0.0") == "127.0.0.1"
+    assert launcher._enforce_safe_bind_host("192.168.1.50") == "127.0.0.1"
+    assert launcher._enforce_safe_bind_host("localhost") == "127.0.0.1"
+    monkeypatch.setenv("STUPIDBOT_ALLOW_EXTERNAL_BIND", "1")
+    assert launcher._enforce_safe_bind_host("0.0.0.0") == "0.0.0.0"
+
+    # certifi SSL env setup works cleanly
+    ca_path = launcher._configure_ssl_certs()
+    assert ca_path is not None and Path(ca_path).exists()
+
+    # Safe None stdout/stderr guard does not raise
+    orig_out, orig_err = launcher.sys.stdout, launcher.sys.stderr
+    try:
+        launcher.sys.stdout = None
+        launcher.sys.stderr = None
+        launcher._configure_console_utf8()
+        assert launcher.sys.stdout is not None
+        assert launcher.sys.stderr is not None
+    finally:
+        if launcher.sys.stdout is not orig_out and launcher.sys.stdout is not None:
+            launcher.sys.stdout.close()
+        if launcher.sys.stderr is not orig_err and launcher.sys.stderr is not None:
+            launcher.sys.stderr.close()
+        launcher.sys.stdout = orig_out
+        launcher.sys.stderr = orig_err
+
+    # Version & Windows packaging artifacts check
+    repo_root = Path(__file__).resolve().parent.parent
+    assert launcher.APP_VERSION == "1.1.0"
+    assert build_exe.APP_VERSION == "1.1.0"
+    assert str(build_exe.DEFAULT_BUILD_ROOT).startswith(r"D:\stupidbot-render\exe_build\radar")
+    assert (repo_root / "app.manifest").exists()
+    assert "asInvoker" in (repo_root / "app.manifest").read_text(encoding="utf-8")
+    assert "PerMonitorV2" in (repo_root / "app.manifest").read_text(encoding="utf-8")
+    assert (repo_root / "version_info.txt").exists()
+    assert "1.1.0.0" in (repo_root / "version_info.txt").read_text(encoding="utf-8")
+    assert (repo_root / "brand" / "stupidbot-logo.ico").exists()
+
+    cmd_one = build_exe.build_pyinstaller_cmd("onefile", tmp_path, repo_root=repo_root)
+    cmd_dir = build_exe.build_pyinstaller_cmd("onedir", tmp_path, repo_root=repo_root)
+    for cmd in (cmd_one, cmd_dir):
+        assert "--noupx" in cmd
+        assert "--paths" in cmd
+        assert "--manifest" in cmd
+        assert "--version-file" in cmd
+        assert "--icon" in cmd
+        assert "--collect-data" in cmd and "certifi" in cmd
+        assert "uvicorn" in cmd and "fastapi" in cmd and "pydantic" in cmd and "httpx" in cmd
+
+    # Verify UI HTML carries consistent v1.1.0 version badge
+    html = (repo_root / "static" / "index.html").read_text(encoding="utf-8")
+    assert "StupidBot Radar v1.1.0" in html
+    assert '<span class="brand-ver">v1.1.0</span>' in html
+
 
 
 

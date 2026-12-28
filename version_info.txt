@@ -1,0 +1,44 @@
+# UTF-8
+#
+# PyInstaller Windows PE VERSIONINFO metadata for StupidBot Radar v1.1.0
+# Helps identify the open-source publisher cleanly & lowers AV false positives.
+
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 1, 0, 0),
+    prodvers=(1, 1, 0, 0),
+    mask=0x3F,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0),
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          "040904B0",
+          [
+            StringStruct("CompanyName", "Stupid Bot (@nutthawut10)"),
+            StringStruct(
+              "FileDescription",
+              "StupidBot Radar v1.1.0 — Multi-Coin Crypto Scanner & 180-Day Backtest Studio",
+            ),
+            StringStruct("FileVersion", "1.1.0.0"),
+            StringStruct("InternalName", "StupidBot_Radar"),
+            StringStruct(
+              "LegalCopyright",
+              "Copyright (c) 2026 Nutthawut Meekla (Stupid Bot / @nutthawut10) — MIT License",
+            ),
+            StringStruct("OriginalFilename", "StupidBot_Radar_v1.1.0.exe"),
+            StringStruct("ProductName", "StupidBot Radar"),
+            StringStruct("ProductVersion", "1.1.0"),
+            StringStruct("Comments", "100% Open-Source MIT | Zero Trading API Key Required"),
+          ],
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+  ],
+)
